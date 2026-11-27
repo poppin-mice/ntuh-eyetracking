@@ -4,7 +4,6 @@ import os
 import time
 import datetime
 import numpy as np
-import pygame
 import threading
 import queue
 import copy
@@ -197,6 +196,7 @@ class Recorder:
              try:
                  # [OPT] Fast buffer copy instead of array3d
                  w, h = screen_surface.get_size()
+                 import pygame   # only a screen frame needs it: the module imports without pygame (tests, CI)
                  buf = pygame.image.tostring(screen_surface, 'RGB')
                  self.queue_screen.put_nowait((buf, w, h, f_idx, timestamp))
              except queue.Full:

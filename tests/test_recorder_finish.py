@@ -6,18 +6,11 @@ Synthetic frames only."""
 import csv
 import hashlib
 import struct
-import sys
 import time
-import types
 from pathlib import Path
 
 import cv2
 import numpy as np
-
-try:
-    import pygame  # noqa: F401
-except ImportError:     # CI has no pygame; these tests record no screen frames
-    sys.modules["pygame"] = types.ModuleType("pygame")
 
 from ntuh.recording import recorder as rec_mod
 from ntuh.recording import session_bundle as sb
