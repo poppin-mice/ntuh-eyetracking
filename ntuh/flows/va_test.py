@@ -1421,6 +1421,10 @@ def run_test(cfg, sol_context=None):
     final_cpd = result["legacy"]["next_level_cpd"]
     va_score  = result["legacy"]["va_score"]
 
+    # Nothing is recorded on the result screen: finish the videos now, so they are playable even
+    # if the program is closed or killed there.
+    recorder.close()
+
     # Result Screen
     result_font = pygame.font.SysFont(None, 80)
     info_font   = pygame.font.SysFont(None, 40)

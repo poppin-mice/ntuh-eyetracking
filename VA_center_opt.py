@@ -66,6 +66,7 @@ def main():
     from ntuh.ui.settings_window import SettingsWindow
     from ntuh.flows.va_test import run_test
     from ntuh.flows.vf_test import run_vf_test
+    from ntuh.recording.recorder import close_open_recorders
 
     # [FIX] Enable faulthandler to get stack traces on segfaults/native crashes
     faulthandler.enable()
@@ -133,7 +134,9 @@ def main():
                 except Exception:
                     pass
             # A session the flow did not close itself (it crashed, or left by a path that does
-            # not finish it) is closed here, so its folder never stays "running".
+            # not finish it) is closed here, so its folder never stays "running". Its recorder
+            # first: the file manifest must see the finished videos.
+            close_open_recorders()
             session_bundle.finish_current()
 
             # Show settings window again and restart its timers
