@@ -250,7 +250,27 @@ python tools/check_session_bundle.py <folder> [--json]
 `PASS` is about the record, not about the session: the status (`completed`, `aborted`, `crashed`) is
 printed next to it. The exit code is 1 when any folder is `FAIL` or `INCOMPLETE`.
 
-A video that the recorder was still writing when the session ended is reported as changed.
+A video that the recorder was still writing when the session ended is reported as changed. Since
+VA_center_opt 1.19.1 the session ends only after the recorder has finished every video, on every way
+a VA or VF test can end, so this points at an older version or at a file changed later.
+
+## Unfinished videos
+
+*1.19.1.* An mp4 is playable only after the recorder has finished it. If the program is killed while
+it records (Task Manager, power loss), the videos are left without their index and no player opens
+them, although every frame is in the file. Run, on a **copy** of the session folder:
+
+```
+python tools/recover_unfinished_videos.py <session folder> [--size webcam_video.mp4=1280x720]
+```
+
+It writes playable copies to `<session folder>_recovered/` (same file names) and never changes the
+session folder. For each video it prints the frames recovered and the rows of its timestamp CSV; a
+finished video is only counted, not copied, so the same command counts the frames of a good session.
+The frame size is not in an unfinished file: screen from `screen_meta.json`, Sol 1328x1200, webcam
+640x480. Give `--size` for a video recorded at another size; a wrong size gives a garbled video.
+Move the `_recovered` folder out of `VA_output/` / `VF_output/` once checked: it is not a session.
+The tool needs the repository and its Python environment; it is not in the release zip.
 
 ## Rescoring
 

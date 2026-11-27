@@ -187,6 +187,11 @@ VA_center_opt
            profile it saved, and whether the save worked. New result files va_result.json and
            vf_result.json; accuracy_report.json meta gains "result". tools/rescore_session.py
            scores a session again from its own files into a separate _derived folder.
+    1.19.1 The three videos are finished before the VA result / VF summary screen and on every
+           way a test ends (Q, error, program exit); finishing waits for the last frame instead
+           of giving up after 5 s, and the session record is closed after it. Timestamp CSVs
+           are flushed about once a second. tools/recover_unfinished_videos.py makes playable
+           copies of the videos of a killed session (qc#35).
 calibration
     1.0.0  Baseline: versioning introduced.
     1.0.1  Multi-screen selection, screen-width (cm) input, image size shown in
@@ -272,7 +277,7 @@ replayer
 """
 
 APP_VERSIONS = {
-    "VA_center_opt": "1.9.0",
+    "VA_center_opt": "1.19.1",
     "calibration": "1.3.0",
     "replayer": "1.2.0",
 }
