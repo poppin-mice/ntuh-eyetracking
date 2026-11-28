@@ -267,6 +267,10 @@ python tools/recover_unfinished_videos.py <session folder> [--size webcam_video.
 It writes playable copies to `<session folder>_recovered/` (same file names) and never changes the
 session folder. For each video it prints the frames recovered and the rows of its timestamp CSV; a
 finished video is only counted, not copied, so the same command counts the frames of a good session.
+A killed session can have fewer rows than frames: the last rows were still in the program's memory
+when it died (about a second of them since 1.19.1, more before). The rows that are there belong to
+the first frames, in order (by position, not by `frame_index`); the frames after the last row have
+no timestamp.
 The frame size is not in an unfinished file: screen from `screen_meta.json`, Sol 1328x1200, webcam
 640x480. Give `--size` for a video recorded at another size; a wrong size gives a garbled video.
 Move the `_recovered` folder out of `VA_output/` / `VF_output/` once checked: it is not a session.
