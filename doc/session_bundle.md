@@ -15,7 +15,7 @@ Participants are referred to by **code only** everywhere.
 |------|--------|-------|
 | VA | `VA_output/VA_<User Name>_sess1_<date>_<time>/` | 1.7.0 |
 | VF | `VF_output/VF_<User Name>_sess1_<date>_<time>/` | 1.7.0 |
-| Accuracy test | `accuracy_test/<User Name>_<date>_<time>/` | 1.7.0 |
+| Accuracy test | `accuracy_test/<User Name>_<condition>_<date>_<time>/` | 1.7.0 |
 | Sol 2D offset calibration | `calibration_sessions/<User Name>_<date>_<time>/` | 1.9.0 |
 
 Practice mode writes no folder and therefore no bundle. The Sol 3D offset calibration does not write
