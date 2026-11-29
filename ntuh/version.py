@@ -199,9 +199,10 @@ VA_center_opt
            participant code on the Sol tab, stored in every session. Every Sol 2D offset
            calibration run writes its own folder under calibration_sessions/ with the
            per-point statistics and leave-one-out errors (calib_points.csv), a copy of the
-           profile it saved, and whether the save worked. New result files va_result.json and
-           vf_result.json; accuracy_report.json meta gains "result". tools/rescore_session.py
-           scores a session again from its own files into a separate _derived folder.
+           profile it saved, and whether the save worked. New result file vf_result.json
+           (va_result.json is from 1.8.0); accuracy_report.json meta gains "result".
+           tools/rescore_session.py scores a session again from its own files into a separate
+           _derived folder.
 calibration
     1.0.0  Baseline: versioning introduced.
     1.0.1  Multi-screen selection, screen-width (cm) input, image size shown in

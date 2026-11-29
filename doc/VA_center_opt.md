@@ -252,8 +252,8 @@ A VF session folder holds `vf_result.json` instead of `va_result.json`.
 >
 > **Since 1.9.0** the record also says which calibration profiles the test looked for and whether each
 > was loaded (with a copy of every loaded profile), whether the Sol built-in calibration was confirmed,
-> and the final result (`va_result.json`, `vf_result.json`, and `result` in `accuracy_report.json` →
-> `meta`; its existing keys are unchanged).
+> and the final result of a VF or accuracy test (`vf_result.json`, and `result` in
+> `accuracy_report.json` → `meta`; its existing keys are unchanged). `va_result.json` is from 1.8.0.
 
 > The screen video may be downscaled (e.g. 4K → 1080p); `screen_meta.json` records the
 > original screen resolution so the replayer can align the gaze overlays.
