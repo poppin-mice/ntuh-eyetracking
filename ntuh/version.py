@@ -176,6 +176,21 @@ VA_center_opt
            General tab. The accuracy-test folder is created when the test starts and named
            after the start time; accuracy_report.json meta gains started_at (the ten existing
            keys are unchanged). tools/check_session_bundle.py checks the folders.
+    1.8.0  THE VA RESULT CHANGES MEANING. Until now the result screen showed the level the
+           staircase would have shown NEXT ("Final Spatial Freq"), which after a final PASS is
+           2 cpd above anything the subject passed (two field runs reported a level that was
+           never passed), and an "Estimated VA Score" from an uncited cpd / 20 table. It now
+           shows a threshold the subject actually reached, in cpd, by a selectable rule (new
+           setting "VA Threshold Rule": last4_reversal_mean [default, placeholder until agreed
+           with the clinicians], highest_passed, legacy_next_level). A run without 4 reversals
+           reports the highest level passed; 4 FAILs in a row ending at 2 cpd show "Not
+           measurable (<= 2 cpd floor)" instead of 0.1. A decimal acuity is shown only when the
+           new setting "VA Conversion" asks for it (none [default], cpd_div_30,
+           cpd_div_20_legacy). Every result is marked "PROVISIONAL - not for clinical use".
+           New file va_result.json in each VA session folder: every rule's value, the
+           reversals, the trial sequence, the stop reason, both conversions and the old value
+           (legacy.next_level_cpd / legacy.va_score) for comparison with scores already
+           written down. The staircase itself is unchanged; trial_events.csv is unchanged.
     1.9.0  Session bundle v1, part 2 (doc/session_bundle.md). (1.8.0 is the VA threshold
            result.) session_meta.json now says which calibration profiles a test looked for,
            whether each was loaded, its sha256 and which profiles the folder held, and the
