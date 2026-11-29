@@ -14,7 +14,7 @@ tool; they are marked *part 2* below. Participants are referred to by **code onl
 |------|--------|-------|
 | VA | `VA_output/VA_<User Name>_sess1_<date>_<time>/` | 1.7.0 |
 | VF | `VF_output/VF_<User Name>_sess1_<date>_<time>/` | 1.7.0 |
-| Accuracy test | `accuracy_test/<User Name>_<date>_<time>/` | 1.7.0 |
+| Accuracy test | `accuracy_test/<User Name>_<condition>_<date>_<time>/` | 1.7.0 |
 | Sol offset calibration | `calibration_sessions/<session id>/` | *part 2* |
 
 Practice mode writes no folder and therefore no bundle.
