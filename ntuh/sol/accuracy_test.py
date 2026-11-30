@@ -180,6 +180,17 @@ def summarize(records):
     return summary
 
 
+# What the result dialog shows: the overall point count, mean accuracy before / after the offset
+# and mean precision. Saved as accuracy_report.json -> meta.result.
+RESULT_KEYS = ("n", "raw_mean_deg", "raw_mean_px", "corr_mean_deg", "corr_mean_px",
+               "prec_corr_deg", "prec_corr_px")
+
+
+def result_block(records):
+    overall = summarize(records)["_overall"]
+    return {key: overall[key] for key in RESULT_KEYS}
+
+
 def report_dir_name(user, condition, timestamp):
     """Report folder under accuracy_test/: <User Name>_<condition>_<YYYYMMDD_HHMMSS>, e.g.
     s01_c3_20261122_100305. The condition is the one picked in the start dialog, in lower case

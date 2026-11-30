@@ -44,11 +44,11 @@ except Exception:
     load_sol_offset = apply_angular_offset = None
 
 try:
-    from ntuh.sol.offset_calibration_2d import load_sol_2d_offset
+    from ntuh.sol.offset_calibration_2d import get_sol_2d_offset_path, load_sol_2d_offset
     SOL_2D_OFFSET_AVAILABLE = True
 except Exception:
     SOL_2D_OFFSET_AVAILABLE = False
-    load_sol_2d_offset = None
+    get_sol_2d_offset_path = load_sol_2d_offset = None
 
 
 def run_test(cfg, sol_context=None):
@@ -348,6 +348,16 @@ def run_test(cfg, sol_context=None):
     # Session bundle: session_meta.json, events.csv and console.log in the session folder
     # (doc/session_bundle.md). Practice mode has no folder, so it writes nothing.
     bundle = session_bundle.start(getattr(recorder, 'session_dir', None), 'va', cfg=cfg)
+    # Which calibration profiles this test looked for, and what it found (with a copy of each).
+    if cfg['enable_webcam']:
+        bundle.profile("webcam", cfg['calib_dir'], loaded=True)    # without one the test did not start
+    if cfg['enable_sol'] and SOL_OFFSET_AVAILABLE:
+        method_2d = cfg.get('sol_gaze_method', '3D') == '2D'       # the Sol offset this test applies
+        bundle.profile("sol3d_offset", calib_dir / f"{username}_sol_offset.json", bool(sol_offset),
+                       applied=not method_2d)
+        if SOL_2D_OFFSET_AVAILABLE:
+            bundle.profile("sol2d_offset", get_sol_2d_offset_path(username, calib_dir, create=False),
+                           sol_2d_offset_model is not None, applied=method_2d)
 
     # [NEW] Sol gaze-quality tracker (missing-data rate over RECEIVED samples) + tester dashboard
     sol_quality = (SolQualityTracker(window_sec=cfg.get('sol_quality_window', 3.0))
@@ -421,13 +431,7 @@ def run_test(cfg, sol_context=None):
         has none). Returns the result, which is also what the result screen shows."""
         result = va_scoring.build_result(trial_log, cfg.get('va_threshold_rule'),
                                          cfg.get('va_conversion'), get_version("VA_center_opt"))
-        sess_dir = getattr(recorder, 'session_dir', None)
-        if sess_dir:
-            try:
-                with open(os.path.join(sess_dir, va_scoring.RESULT_FILE), 'w', encoding='utf-8') as f:
-                    json.dump(result, f, ensure_ascii=False, indent=2)
-            except Exception as e:
-                print(f"[VA Result] Failed to save {va_scoring.RESULT_FILE}: {e}")
+        bundle.write_json(va_scoring.RESULT_FILE, result)
         return result
 
     # --- Catch trials (negative-sample collection; OFF by default) ---
