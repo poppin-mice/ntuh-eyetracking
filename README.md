@@ -119,13 +119,15 @@ THIRD_PARTY_NOTICES.md  third-party licences + material under licence review
 
 ## Development workflow (READ THIS before pushing)
 
-All contributors — humans and AI agents — follow the branch → pull-request → review → **manual merge**
+All contributors — humans and AI agents — follow the branch → pull-request → test → **manual merge**
 workflow. The full rules are in [`CLAUDE.md`](CLAUDE.md); the short version:
 
 1. Branch off `develop`: `git switch develop && git pull && git switch -c feature/<short-name>`.
 2. Commit small, focused changes. Do **not** push to `develop` or `main` directly.
 3. Open a **pull request into `develop`** on GitHub.
-4. A human reviews and **merges by hand** on GitHub — no self-merge, no auto-merge.
+4. The author tests the change and **merges it by hand** (squash-merge) once the `pytest` check is
+   green. AI agents never merge, and nothing auto-merges. `main` changes only through Edan's release
+   merge.
 
 ## Developer tooling (optional but recommended)
 
