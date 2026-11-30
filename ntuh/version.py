@@ -149,6 +149,60 @@ VA_center_opt
            negatives already), so a low-VA subject gets few or no catch trials instead of a
            block of them at the end; only what is still owed is forced in when the staircase
            ends early. Settings keys (catch_enabled / catch_trials) are unchanged.
+    1.6.0  Accuracy Test: a required Condition (C1-C5) in a new start dialog decides whether our
+           Sol 2D offset profile is used. C3/C5 no longer start silently without it (4 of 14
+           C3/C5 tests in one field session ran on raw gaze unnoticed): a missing profile is an
+           error dialog, and continuing without calibration needs the operator code and is
+           recorded. C1/C2/C4 ignore a profile that exists. The status is shown in the start
+           dialog, as a banner with a status dot on the examiner view, on the subject-screen
+           bar and in the result dialog (a warning when expected but not applied, or applied
+           but corrected == raw). accuracy_report.json meta gains condition_code,
+           our_calibration_expected, profile_path, profile_calibration_timestamp and gate; the
+           ten existing keys are unchanged. The report folder name gains the condition:
+           accuracy_test/<User Name>_<condition>_<date>_<time> (was <User Name>_<date>_<time>).
+           Fix: a 2D offset calibration whose profile could not be written still said
+           "Calibration Complete". It now says "Calibration NOT saved" with the path and keeps
+           the model in memory for the accuracy test that follows.
+           Fix: "Last Calibrated" kept the previous user's time when the new user had no
+           profile (2D and 3D); it now follows the current user and gaze method.
+    1.7.0  Session bundle v1, part 1 (doc/session_bundle.md): every VA, VF and accuracy-test
+           folder now carries session_meta.json (program version and build, the settings the
+           test ran with, subject / condition / operator as separate fields, start and end
+           time, status completed / aborted / crashed, and a sha256 manifest of the folder),
+           events.csv (aborts, the SPACE override of the quality gate, Clear Offset, a changed
+           User Name or Calibration Folder, scene stalls, Sol worker crashes, exceptions,
+           including what happened since the previous session) and console.log. Everything
+           printed is also kept in logs/console_<time>.log. New "Operator Code" field on the
+           General tab. The accuracy-test folder is created when the test starts and named
+           after the start time; accuracy_report.json meta gains started_at (the ten existing
+           keys are unchanged). tools/check_session_bundle.py checks the folders.
+    1.8.0  THE VA RESULT CHANGES MEANING. Until now the result screen showed the level the
+           staircase would have shown NEXT ("Final Spatial Freq"), which after a final PASS is
+           2 cpd above anything the subject passed (two field runs reported a level that was
+           never passed), and an "Estimated VA Score" from an uncited cpd / 20 table. It now
+           shows a threshold the subject actually reached, in cpd, by a selectable rule (new
+           setting "VA Threshold Rule": last4_reversal_mean [default, placeholder until agreed
+           with the clinicians], highest_passed, legacy_next_level). A run without 4 reversals
+           reports the highest level passed; 4 FAILs in a row ending at 2 cpd show "Not
+           measurable (<= 2 cpd floor)" instead of 0.1. A decimal acuity is shown only when the
+           new setting "VA Conversion" asks for it (none [default], cpd_div_30,
+           cpd_div_20_legacy). Every result is marked "PROVISIONAL - not for clinical use".
+           New file va_result.json in each VA session folder: every rule's value, the
+           reversals, the trial sequence, the stop reason, both conversions and the old value
+           (legacy.next_level_cpd / legacy.va_score) for comparison with scores already
+           written down. The staircase itself is unchanged; trial_events.csv is unchanged.
+    1.9.0  Session bundle v1, part 2 (doc/session_bundle.md). (1.8.0 is the VA threshold
+           result.) session_meta.json now says which calibration profiles a test looked for,
+           whether each was loaded, its sha256 and which profiles the folder held, and the
+           folder keeps a byte copy of every loaded profile (calib_profile_snapshot.json,
+           calib_profiles/). New "Sol built-in calibration done" checkbox and Chronus
+           participant code on the Sol tab, stored in every session. Every Sol 2D offset
+           calibration run writes its own folder under calibration_sessions/ with the
+           per-point statistics and leave-one-out errors (calib_points.csv), a copy of the
+           profile it saved, and whether the save worked. New result file vf_result.json
+           (va_result.json is from 1.8.0); accuracy_report.json meta gains "result".
+           tools/rescore_session.py scores a session again from its own files into a separate
+           _derived folder.
     1.10.0 The VA pass rule changed: only VALID, FRESH gaze counts toward the Pass Duration.
            (1.6.0 - 1.9.0 are the profile guard, the session bundle and the VA threshold
            result.) Until now a trial took the last mapped Sol gaze point every frame, whether
@@ -206,6 +260,8 @@ calibration
            clinic screens (more so now that the app is per-monitor DPI aware and Windows no
            longer stretches the window). It retunes Tk's named fonts, so the whole window
            follows at once.
+    1.3.0  Everything the program prints is kept in logs/console_<time>.log next to the exe
+           (session bundle v1, doc/session_bundle.md).
 replayer
     1.0.0  Baseline: versioning introduced.
     1.1.0  A "Font" spinner in the menu-bar corner, applied live and remembered between runs
@@ -248,12 +304,17 @@ replayer
            from the auto result; nothing else in the review workflow changed. cpd in the
            trial list is shown to one decimal (the catch frequency is a derived value like
            29.333345...).
+    1.2.1  Fix: the replayer closed as soon as the mouse hovered a trial on the timeline. 1.2.0
+           gave every timeline trial a 7th field (trial_type) but the hover tooltip still
+           unpacked 6, so the first repaint raised inside paintEvent and PyQt6 ended the
+           process. The tooltip text now comes from a small Qt-free function that reads the
+           whole trial, and it tags a catch trial CATCH, like the trial list does.
 """
 
 APP_VERSIONS = {
     "VA_center_opt": "1.10.0",
-    "calibration": "1.2.0",
-    "replayer": "1.2.0",
+    "calibration": "1.3.0",
+    "replayer": "1.2.1",
 }
 
 

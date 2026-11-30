@@ -71,6 +71,13 @@ python -m pytest
 
 `pytest.ini` sets `-p no:cacheprovider`, so no `.pytest_cache/` is written. Test data must be
 synthetic or use participant **codes** only (s01, K03 ...) — never real names or field recordings.
+Shared synthetic builders live in `tests/helpers/synthetic.py` (`from helpers.synthetic import ...`):
+`parse_outcomes("P2 P4 F6")` for staircase outcome sequences and `make_sol_stream(...)` for Sol
+samples with stream gaps and invalid spans.
+
+One test reads field data and is skipped unless you point it at the data: set `NTUH_VA_0918_ROOT`
+to the 2026-09-18 VA dataset folder to replay those runs through the VA scoring
+(`tests/test_va_scoring.py`; it reads `trial_events.csv` only).
 
 ## Build the executables
 
@@ -108,21 +115,25 @@ gazefollower/         vendored webcam gaze pipeline (do not edit internals)
 vendor/               Ganzin Sol SDK wheel
 packaging/            build & release: *.spec, build_exe.bat, stage_release.py, release.py,
                       pyinstaller_helpers.py, hooks/
-doc/                  end-user docs + release notes
+doc/                  end-user docs + release notes; session_bundle.md = what each session folder records
 tests/                hardware-free pytest suite (see Tests)
+tools/                check_session_bundle.py: checks the session folders under a path;
+                      rescore_session.py: scores a session again from its own files
 release/              built release zips (git-ignored)
 THIRD_PARTY_NOTICES.md  third-party licences + material under licence review
 ```
 
 ## Development workflow (READ THIS before pushing)
 
-All contributors — humans and AI agents — follow the branch → pull-request → review → **manual merge**
+All contributors — humans and AI agents — follow the branch → pull-request → test → **manual merge**
 workflow. The full rules are in [`CLAUDE.md`](CLAUDE.md); the short version:
 
 1. Branch off `develop`: `git switch develop && git pull && git switch -c feature/<short-name>`.
 2. Commit small, focused changes. Do **not** push to `develop` or `main` directly.
 3. Open a **pull request into `develop`** on GitHub.
-4. A human reviews and **merges by hand** on GitHub — no self-merge, no auto-merge.
+4. The author tests the change and **merges it by hand** (squash-merge) once the `pytest` check is
+   green. AI agents never merge, and nothing auto-merges. `main` changes only through Edan's release
+   merge.
 
 ## Developer tooling (optional but recommended)
 
@@ -133,4 +144,5 @@ workflow. The full rules are in [`CLAUDE.md`](CLAUDE.md); the short version:
 
 Each app has an independent version in `ntuh/version.py` (`APP_VERSIONS`), shown in its window title.
 Bump the relevant app before a release build; see [`CLAUDE.md`](CLAUDE.md#versioning--release-flow) for
-the PATCH/MINOR/MAJOR rules, tagging, and the full release checklist.
+the PATCH/MINOR/MAJOR rules, tagging, and the full release checklist. Every release is also checked by
+hand with the Sol glasses: [`doc/dev/release_hardware_checklist.md`](doc/dev/release_hardware_checklist.md).
