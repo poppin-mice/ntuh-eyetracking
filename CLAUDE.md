@@ -11,12 +11,13 @@ are in [`README.md`](README.md). This file is the **rules of engagement**.
 
 ## Development workflow (mandatory)
 
-We use a **feature-branch → pull-request → review → manual-merge** model. There are two long-lived
+We use a **feature-branch → pull-request → test → merge** model. There are two long-lived
 branches:
 
-- **`main`** — released / stable. Only updated by a release merge. Never commit here directly.
-- **`develop`** — integration branch. All work merges here **via reviewed pull requests**, never by a
-  direct push.
+- **`main`** — released / stable. Only updated by a release merge, which Edan does. Never commit here
+  directly.
+- **`develop`** — integration branch. All work merges here **via pull requests whose `pytest` check
+  has passed**, never by a direct push.
 
 ### Steps for every change
 
@@ -28,25 +29,31 @@ branches:
 2. **Commit** small, focused changes with clear messages (see [Commits](#commit-conventions)).
 3. **Push the branch** and **open a pull request into `develop`** on GitHub
    (`gh pr create --base develop`). Write what changed and why, and how it was verified.
-4. **A human reviews the PR on GitHub and merges it by hand** after approval.
+4. **The author tests the change and merges the PR by hand.** No approving review is needed for
+   `develop`. Merge only when:
+   - the PR's `pytest` check is green (GitHub refuses the merge otherwise);
+   - the change was tested as the PR's "How verified" section says;
+   - for a PR built on another PR's branch, that base PR is merged first.
+   Use **squash-merge**; the branch is deleted automatically. After a merge, update any other open PR
+   that now conflicts (usually `ntuh/version.py`) before merging it.
 
 ### Rules for AI agents (Claude bots) — non-negotiable
 
 - **Never push to `develop` or `main`.** Work only on a `feature/…`, `fix/…`, `chore/…`, or
   `docs/…` branch.
 - **Open the PR and stop.** Do **not** merge it — not `gh pr merge`, not the GitHub UI, not a
-  fast-forward push. A human reviews and merges.
+  fast-forward push. The human who asked for the change tests it and merges it.
 - **Do not force-push** shared branches or rewrite published history.
-- If asked to "merge", interpret it as "open the PR for review" unless a human explicitly confirms
-  they are performing/authorising the merge themselves.
-- Keep PRs **small and single-purpose** so they are reviewable.
+- If asked to "merge", open the PR (if it is not open yet) and tell the human it is ready for them to
+  test and merge.
+- Keep PRs **small and single-purpose** so they are easy to test.
 
-### Recommended best practice (repo settings)
+### Repo settings (set 2026-11-30)
 
-- Enable **branch protection** on `main` and `develop`: require a PR, require ≥1 approving review,
-  disallow direct pushes and force-pushes. This makes the rules above enforced, not just documented.
-- Prefer **squash-merge** for feature PRs to keep `develop` history linear and readable.
-- Delete the feature branch after merge (`gh pr merge --delete-branch`, run **by the human** merger).
+- **`develop`**: a PR is required, its `pytest` check must pass, no approving review is needed.
+- **`main`**: a PR and 1 approving review (Edan) are required.
+- Direct pushes, force-pushes and branch deletion are blocked on both. Merged branches are deleted
+  automatically. Prefer **squash-merge** to keep `develop` history linear and readable.
 
 ## Commit conventions
 
@@ -79,10 +86,11 @@ branches:
 
 ### Who does what
 
-- **Edan** (GitHub `poppin-mice`): the bridge to NTUH. Triages issues, reviews and merges PRs, and owns
-  `ntuh-eyetracking-model` (the model, paper and delivery), which reads this suite's output files.
-- **Bouing** (GitHub `bobo2ni`): maintains this repository and does the first analysis and QC of the
-  collected data. Apart from onboarding, each task is either **`mode:manual-check`** (checking by hand) or
+- **Edan** (GitHub `poppin-mice`): the bridge to NTUH. Triages issues, makes the releases (including the
+  `develop → main` merge), and owns `ntuh-eyetracking-model` (the model, paper and delivery), which
+  reads this suite's output files.
+- **Bouing** (GitHub `bobo2ni`): maintains this repository, tests and merges her own PRs into
+  `develop`, and does the first analysis and QC of the collected data. Apart from onboarding, each task is either **`mode:manual-check`** (checking by hand) or
   **`mode:claude-dev`** (a code change driven with Claude Code from a Claude-dev issue).
 - **NTUH colleagues** (收測人員: clinicians / OTs): collect field data with the released exe suite. They
   report problems and requests in the **NTUH tracker sheet**, not on GitHub.
@@ -199,7 +207,7 @@ are built **locally** with `release.py` (not in CI).
    - add a dated release note `doc/YYYYMMDD_release_note.txt` and list it at the top of
      `MANUAL_DOCS` in `stage_release.py`;
    - update the app's `doc/*.md` if behavior changed.
-2. Open a PR into `develop`; review; a human merges.
+2. Open a PR into `develop`; the author tests it and merges it once the `pytest` check is green.
 3. Build + package from `develop`:
    ```
    python packaging/release.py --tag
