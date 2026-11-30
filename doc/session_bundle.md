@@ -33,7 +33,7 @@ a folder yet.
 | `console.log` | always | What the program printed during the session, each line with the time |
 | `crash_log.txt` | only after an exception | Time, where it happened and the traceback |
 | `*_crash_log.txt` | only after an exception | Copies of the crash logs the app writes to the program folder (before 1.13.0: its working folder) |
-| `va_result.json`, `vf_result.json` | VA / VF, *1.9.0* | The final result, as the result screen shows it |
+| `va_result.json`, `vf_result.json` | VA (*1.8.0*) / VF (*1.9.0*) | The final result, as the result screen shows it |
 | `calib_profile_snapshot.json` | *1.9.0* | Byte copy of the Sol offset profile the test applied (only if one was loaded), or of the profile a calibration run saved |
 | `calib_profiles/<role>__<file>` | *1.9.0* | Byte copies of the other calibration profiles the test loaded |
 | `calib_points.csv` | calibration run, *1.9.0* | One row per calibration point: sample statistics and leave-one-out errors |
@@ -176,11 +176,10 @@ homography has a row with empty model columns.
 
 *1.9.0.*
 
-- **`va_result.json`** (`ntuh.va_result` v1): `staircase_finished`, `stop_reason` (`four_reversals`,
-  `max_streak`, `four_consecutive_fails`, or `null` when the operator stopped the test), `reversals`,
-  `n_trials`, `n_normal_trials`, `trials` (cpd, PASS / FAIL and normal / catch of every trial),
-  `staircase`, and `legacy.next_level_cpd` / `legacy.va_score`: the two values on the result screen
-  ("Final Spatial Freq" and "Estimated VA Score"). Also written when the test is stopped with Q.
+- **`va_result.json`** (`ntuh.va_result` v1, since 1.8.0): the threshold the subject reached, by the
+  selected rule, with every rule's value, the reversals and every trial. The fields are listed in
+  [VA_center_opt.md](VA_center_opt.md#va-result-since-180). Also written when the test is stopped
+  with Q. Since 1.9.0 it is written through the session record.
 - **`vf_result.json`** (`ntuh.vf_result` v1): `finished`, `n_points`, `n_pass`, `points`.
 - **`accuracy_report.json`**: `meta.result` holds what the result dialog shows: `n`, `raw_mean_deg`,
   `raw_mean_px`, `corr_mean_deg`, `corr_mean_px`, `prec_corr_deg`, `prec_corr_px`. The other keys of
@@ -270,7 +269,7 @@ python tools/rescore_session.py <session folder> [--out <folder>]
 
 | Kind | Reads | Computes |
 |------|-------|----------|
-| `va` | `trial_events.csv` | The content of `va_result.json` |
+| `va` | `trial_events.csv`, and the threshold rule and conversion in `session_meta.json` → `config` | The content of `va_result.json` |
 | `accuracy_test` | `accuracy_data.csv` | `summary` and `meta.result` of `accuracy_report.json` |
 
 - The session folder is only read. The output is
@@ -296,5 +295,6 @@ python tools/rescore_session.py <session folder> [--out <folder>]
   `meta.timestamp` is still the end time; the new `meta.started_at` is the start. An accuracy test
   aborted before the first point now leaves a folder (with `session_meta.json`, `events.csv` and
   `console.log`, but no report).
-- A folder written by 1.7.0 has no result file, so the check tool reports a completed VA or VF
-  session of that version as `FAIL` (missing `va_result.json` / `vf_result.json`).
+- A folder written by 1.7.0 has no result file, and a VF folder written by 1.8.0 has none either, so
+  the check tool reports such a completed VA or VF session as `FAIL` (missing `va_result.json` /
+  `vf_result.json`).

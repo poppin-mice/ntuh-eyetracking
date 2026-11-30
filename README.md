@@ -75,6 +75,10 @@ Shared synthetic builders live in `tests/helpers/synthetic.py` (`from helpers.sy
 `parse_outcomes("P2 P4 F6")` for staircase outcome sequences and `make_sol_stream(...)` for Sol
 samples with stream gaps and invalid spans.
 
+One test reads field data and is skipped unless you point it at the data: set `NTUH_VA_0918_ROOT`
+to the 2026-09-18 VA dataset folder to replay those runs through the VA scoring
+(`tests/test_va_scoring.py`; it reads `trial_events.csv` only).
+
 ## Build the executables
 
 PyInstaller **onedir** builds, one `.spec` per app, staged by `stage_release.py`:
@@ -121,13 +125,15 @@ THIRD_PARTY_NOTICES.md  third-party licences + material under licence review
 
 ## Development workflow (READ THIS before pushing)
 
-All contributors — humans and AI agents — follow the branch → pull-request → review → **manual merge**
+All contributors — humans and AI agents — follow the branch → pull-request → test → **manual merge**
 workflow. The full rules are in [`CLAUDE.md`](CLAUDE.md); the short version:
 
 1. Branch off `develop`: `git switch develop && git pull && git switch -c feature/<short-name>`.
 2. Commit small, focused changes. Do **not** push to `develop` or `main` directly.
 3. Open a **pull request into `develop`** on GitHub.
-4. A human reviews and **merges by hand** on GitHub — no self-merge, no auto-merge.
+4. The author tests the change and **merges it by hand** (squash-merge) once the `pytest` check is
+   green. AI agents never merge, and nothing auto-merges. `main` changes only through Edan's release
+   merge.
 
 ## Developer tooling (optional but recommended)
 
