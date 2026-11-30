@@ -12,7 +12,8 @@ re-scored instead of collected again. The session folder is only read. The outpu
 and records which program version did the rescoring, the sha256 of every input it read, the new
 result, and whether it is identical to the result the session saved.
 
-    va              trial_events.csv   -> the content of va_result.json
+    va              trial_events.csv   -> the content of va_result.json, by the threshold rule and
+                                          conversion the session ran with (session_meta.json)
     accuracy_test   accuracy_data.csv  -> accuracy_report.json "summary" and meta "result"
 
 Run with the version that recorded the session, the output is identical to what the session
@@ -31,12 +32,16 @@ from ntuh.recording import session_bundle as sb  # noqa: E402  (stdlib only)
 
 def rescore_va(folder):
     """(inputs read, new result, the result the session saved or None)."""
-    from ntuh.vavf.stimuli import VA_RESULT_FILE, build_va_result
+    from ntuh.vavf import va_scoring
     from ntuh.version import get_version
     with open(folder / "trial_events.csv", newline="", encoding="utf-8") as f:
         trials = [(float(row["cpd"]), row["result"] == "PASS", row.get("trial_type") or "normal")
                   for row in csv.DictReader(f)]
-    return ["trial_events.csv"], build_va_result(trials, get_version("VA_center_opt")), _saved(folder / VA_RESULT_FILE)
+    # The settings the session ran with; a session from before 1.8.0 has none and gets the defaults.
+    config = (_saved(folder / sb.META_FILE) or {}).get("config") or {}
+    result = va_scoring.build_result(trials, config.get("va_threshold_rule"), config.get("va_conversion"),
+                                     get_version("VA_center_opt"))
+    return ["trial_events.csv", sb.META_FILE], result, _saved(folder / va_scoring.RESULT_FILE)
 
 
 def rescore_accuracy(folder):
