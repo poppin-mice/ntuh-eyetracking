@@ -1078,8 +1078,7 @@ Controls: SPACE = Record point, Q = Cancel"""
                                           filetypes=[("Sol 2D offset profile", "*" + offset_choice.SUFFIX)])
         if not path:
             return
-        choice = offset_choice.choose({"enable_sol": True, "sol_gaze_method": "2D",
-                                       offset_choice.SETTING: path})
+        choice = offset_choice.choose({"enable_sol": True, offset_choice.SETTING: path})
         error = offset_choice.pick_error(path, folder) or choice["load_error"]
         if error:
             messagebox.showerror("Sol offset for VA/VF", f"{path}\n\n{error}")
@@ -1096,8 +1095,7 @@ Controls: SPACE = Record point, Q = Cancel"""
 
     def _set_va_offset_profile(self, path, **detail):
         self.sol_offset_profile = path
-        choice = offset_choice.choose({"enable_sol": True, "sol_gaze_method": self.sol_gaze_method_var.get(),
-                                       offset_choice.SETTING: path})
+        choice = offset_choice.choose({"enable_sol": True, offset_choice.SETTING: path})
         self.lbl_va_offset.config(text=offset_choice.describe(choice)[1])
         session_bundle.app_event("profile_selected", where="settings", path=path or None,
                                  **(choice["summary"] or {}), **detail)
@@ -1111,9 +1109,9 @@ Controls: SPACE = Record point, Q = Cancel"""
             messagebox.showerror("Error", "2D offset calibration module not available.\nPlease install scikit-learn: pip install scikit-learn")
 
     def _set_last_calibrated(self, method=None, timestamp=None):
-        """Remember when the CURRENT user's 3D / 2D profile was made (None = no profile) and show
-        the one for the gaze method in use. The label is shared by both methods and used to be
-        written only when a profile was found, so it kept the previous user's time."""
+        """Remember when the CURRENT user's 2D profile was made (None = no profile) and show it.
+        The label used to be written only when a profile was found, so it kept the previous
+        user's time."""
         if not hasattr(self, '_last_calibrated'):
             self._last_calibrated = {}
         if method is not None:
@@ -3173,7 +3171,7 @@ Controls: SPACE = Record point, Q = Cancel"""
             self.btn_connect_sol.configure(text="Connect")
             self.lbl_sol_status.configure(text="Disconnected", foreground="red")
             self.check_start_button_state()
-            # Disable Sol offset calibration buttons (3D and 2D)
+            # Disable Sol offset calibration buttons
             if hasattr(self, 'btn_start_sol_offset_cal'):
                 self.btn_start_sol_offset_cal.configure(state="disabled")
             if hasattr(self, 'btn_start_sol_2d_offset_cal'):
@@ -3200,7 +3198,7 @@ Controls: SPACE = Record point, Q = Cancel"""
         self.lbl_sol_status.configure(text=msg, foreground="green")
         self.check_start_button_state()
         self.flush_sol_queues()
-        # Enable Sol offset calibration buttons (3D and 2D)
+        # Enable Sol offset calibration buttons
         if hasattr(self, 'btn_start_sol_offset_cal'):
             self.btn_start_sol_offset_cal.configure(state="normal")
         if hasattr(self, 'btn_start_sol_2d_offset_cal'):
@@ -3224,7 +3222,7 @@ Controls: SPACE = Record point, Q = Cancel"""
         self.lbl_sol_status.configure(text=f"Error: {err_msg}", foreground="red")
         self.active_sol_connector = None
         self.check_start_button_state()
-        # Disable Sol offset calibration buttons (3D and 2D)
+        # Disable Sol offset calibration buttons
         if hasattr(self, 'btn_start_sol_offset_cal'):
             self.btn_start_sol_offset_cal.configure(state="disabled")
         if hasattr(self, 'btn_start_sol_2d_offset_cal'):
