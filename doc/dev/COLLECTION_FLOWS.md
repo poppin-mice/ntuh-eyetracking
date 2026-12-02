@@ -18,7 +18,8 @@ each flow writes. "app" = the files the flow wrote before the session bundle exi
 | Webcam calibration | calibration, Start calibration | `calibration_sessions/<user>_<pts>pt_<date>_<time>/` next to `calibration.exe` | `webcam_calibration` | `webcam_calib_samples.csv`, `webcam_calib_points.csv`, `webcam_calib_features.npz`, `gazefollower.log`, `calib_profiles/webcam__*` (B-D29) |
 | Verify Gaze | VA_center_opt, Webcam tab, Verify Gaze (Webcam) | `verify_gaze/<User Name>_<date>_<time>/` | `verify_gaze` | `calib_profiles/webcam__*` (B-D29) |
 
-Not a collection, so no bundle: practice mode (writes no folder), the camera and Sol previews, the Sol 3D
-offset calibration (`sol3d_calibration` is reserved; it does not write a folder yet).
+Not a collection, so no bundle: practice mode (writes no folder), the camera and Sol previews. The Sol 3D
+offset calibration never wrote a folder and was removed in 1.15.0; `sol3d_calibration` stays in `KINDS` /
+`REQUIRED_FILES`, but no flow writes it.
 
 Bundle v2 (B-D14, B-D15, B-D25 in `LOGGING_SPEC.md` §10) only adds files to these folders.
