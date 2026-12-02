@@ -195,8 +195,9 @@ copied to `VA_center_opt/calibration_profiles/`; the run folder is what keeps th
 - `calibration_result`: `saved`, `save_error`, `trained`, `attempts` (R = redo starts a new one),
   `frames`, `points_recorded`, `mean_fit_err_px`, and `files`: every file of the profile folder with
   its `sha256`, `bytes` and, when the model was saved, `snapshot` (the copy in
-  `calib_profiles/webcam__<file>`; a folder above 5 MB is hashed, not copied). The folder also holds
-  the Sol offset profiles of that User Name, so they are listed and copied too.
+  `calib_profiles/webcam__<file>`; a folder above 5 MB is hashed, not copied). Before VA_center_opt
+  1.16.0 the folder could also hold Sol offset profiles (`<User Name>_sol_2d_offset.json`); those
+  are listed and copied too. Since 1.16.0 Sol profiles are in `calibration_profiles/sol2d/` instead.
 - `webcam_calib_samples.csv`: one row per camera frame gazefollower looked at during the
   calibration: `attempt, point_idx, target_x, target_y, pc_timestamp_ms, camera_timestamp_ns,
   gaze_status, left_openness, right_openness, raw_gaze_x, raw_gaze_y, used`. `point_idx` -1 is the
