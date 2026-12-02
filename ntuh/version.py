@@ -222,11 +222,6 @@ VA_center_opt
            Duration, when the passing hold began, the longest time without a sample, the
            gaps over 0.3 s and the rule version (trial_events.csv is unchanged).
            tools/replay_va_hold.py replays recorded sessions through the rule.
-    1.19.1 The three videos are finished before the VA result / VF summary screen and on every
-           way a test ends (Q, error, program exit); finishing waits for the last frame instead
-           of giving up after 5 s, and the session record is closed after it. Timestamp CSVs
-           are flushed about once a second. tools/recover_unfinished_videos.py makes playable
-           copies of the videos of a killed session (qc#35).
 calibration
     1.0.0  Baseline: versioning introduced.
     1.0.1  Multi-screen selection, screen-width (cm) input, image size shown in
@@ -317,7 +312,7 @@ replayer
 """
 
 APP_VERSIONS = {
-    "VA_center_opt": "1.19.1",
+    "VA_center_opt": "1.10.0",
     "calibration": "1.3.0",
     "replayer": "1.2.1",
 }
