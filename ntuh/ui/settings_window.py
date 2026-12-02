@@ -28,6 +28,7 @@ from ntuh.recording import session_bundle
 from ntuh.common.app_env import APP_DIR, LAST_SETTINGS_FILE
 from ntuh.common.optics import px_to_cm, screen_width_deg_from_cm
 from ntuh.version import get_version
+from ntuh.vavf import va_scoring
 from ntuh.common.pygame_utils import ensure_pygame_focus
 from ntuh.common.win_monitors import (centered_on_monitor_at, get_monitor_info_windows,
                                       monitor_dpi_scale, screen_options, valid_screen_option)
@@ -156,6 +157,9 @@ class SettingsWindow(tk.Tk):
         self.gaze_width_var  = tk.StringVar(value="4")
         self.stim_var   = tk.StringVar(value="5.0")
         self.pass_dur_var = tk.StringVar(value="2.0")
+        # VA pass rule (ntuh/vavf/hold_tracker.py). Defaults are the audit's suggestion, to be confirmed.
+        self.hold_max_age_var = tk.StringVar(value="0.2")       # a gaze sample older than this does not count
+        self.hold_blink_grace_var = tk.StringVar(value="0.3")   # a hold survives this long without valid gaze
         self.blank_var  = tk.StringVar(value="1.0")
         self.rad_var    = tk.StringVar(value="400")
         self.rotate_var = tk.BooleanVar(value=False)
@@ -174,6 +178,9 @@ class SettingsWindow(tk.Tk):
         self.enable_webcam_var = tk.BooleanVar(value=True)
         self.enable_sol_var = tk.BooleanVar(value=True)
         self.eval_source_var = tk.StringVar(value="Sol") # Webcam, Sol, Both (Both logic TBD, usually primary)
+        # How the VA result is reported (ntuh/vavf/va_scoring.py). Both are provisional choices.
+        self.va_threshold_rule_var = tk.StringVar(value=va_scoring.DEFAULT_THRESHOLD_RULE)
+        self.va_conversion_var = tk.StringVar(value=va_scoring.DEFAULT_CONVERSION)
 
         # [NEW] Sol Vars
         self.sol_ip_var = tk.StringVar(value="192.168.1.100")
@@ -692,6 +699,18 @@ class SettingsWindow(tk.Tk):
         ttk.Label(grp_user, text="Evaluation Source:", font=l_font).grid(row=r, column=0, sticky="w", **pad)
         ttk.Combobox(grp_user, textvariable=self.eval_source_var, values=["Webcam", "Sol"], state="readonly", font=e_font).grid(row=r, column=1, sticky="w", **pad); r += 1
 
+        # VA result: which threshold is reported, and whether it is also shown as a decimal acuity.
+        ttk.Label(grp_user, text="VA Threshold Rule:", font=l_font).grid(row=r, column=0, sticky="w", **pad)
+        ttk.Combobox(grp_user, textvariable=self.va_threshold_rule_var, values=list(va_scoring.THRESHOLD_RULES),
+                     state="readonly", font=e_font, width=22).grid(row=r, column=1, sticky="w", **pad)
+        ttk.Label(grp_user, text="(provisional - every rule's value is saved in va_result.json)",
+                  font=self.f_hint, foreground="gray").grid(row=r, column=2, sticky="w", padx=8); r += 1
+        ttk.Label(grp_user, text="VA Conversion:", font=l_font).grid(row=r, column=0, sticky="w", **pad)
+        ttk.Combobox(grp_user, textvariable=self.va_conversion_var, values=list(va_scoring.CONVERSIONS),
+                     state="readonly", font=e_font, width=22).grid(row=r, column=1, sticky="w", **pad)
+        ttk.Label(grp_user, text="(none = show cpd only; cpd_div_30 = cpd / 30; cpd_div_20_legacy = the old table)",
+                  font=self.f_hint, foreground="gray").grid(row=r, column=2, sticky="w", padx=8); r += 1
+
         ttk.Checkbutton(grp_user, text="Show Gaze Marker during Test", variable=self.show_gaze_marker_var).grid(row=r, column=0, columnspan=2, sticky="w", **pad); r += 1
 
         # Quality gate: only start a trial once the enabled trackers have >= threshold valid data
@@ -729,6 +748,17 @@ class SettingsWindow(tk.Tk):
 
         ttk.Label(self.grp_va_stim, text="Pass Duration (s):", font=l_font).grid(row=r, column=0, sticky="w", **pad)
         ttk.Spinbox(self.grp_va_stim, textvariable=self.pass_dur_var, from_=0.1, to=10.0, increment=0.1, font=e_font, width=10).grid(row=r, column=1, sticky="w", **pad); r += 1
+
+        # Only valid, fresh gaze counts toward the Pass Duration (the VA pass rule).
+        ttk.Label(self.grp_va_stim, text="Max Gaze Age (s):", font=l_font).grid(row=r, column=0, sticky="w", **pad)
+        ttk.Spinbox(self.grp_va_stim, textvariable=self.hold_max_age_var, from_=0.05, to=1.0, increment=0.05, font=e_font, width=10).grid(row=r, column=1, sticky="w", **pad)
+        ttk.Label(self.grp_va_stim, text="(a gaze sample older than this does not count toward the pass)",
+                  font=self.f_hint, foreground="gray").grid(row=r, column=2, sticky="w", **pad); r += 1
+
+        ttk.Label(self.grp_va_stim, text="Blink Grace (s):", font=l_font).grid(row=r, column=0, sticky="w", **pad)
+        ttk.Spinbox(self.grp_va_stim, textvariable=self.hold_blink_grace_var, from_=0.0, to=1.0, increment=0.05, font=e_font, width=10).grid(row=r, column=1, sticky="w", **pad)
+        ttk.Label(self.grp_va_stim, text="(the hold pauses this long without valid gaze, then starts over)",
+                  font=self.f_hint, foreground="gray").grid(row=r, column=2, sticky="w", **pad); r += 1
 
         ttk.Label(self.grp_va_stim, text="Blank Duration (s):", font=l_font).grid(row=r, column=0, sticky="w", **pad)
         ttk.Spinbox(self.grp_va_stim, textvariable=self.blank_var, from_=0.2, to=10.0, increment=0.1, font=e_font, width=10).grid(row=r, column=1, sticky="w", **pad); r += 1
@@ -1103,8 +1133,7 @@ Controls: SPACE = Record point, Q = Cancel"""
                                           filetypes=[("Sol 2D offset profile", "*.json")])
         if not path:
             return
-        choice = offset_choice.choose({"enable_sol": True, "sol_gaze_method": "2D",
-                                       offset_choice.SETTING: path})
+        choice = offset_choice.choose({"enable_sol": True, offset_choice.SETTING: path})
         error = offset_choice.pick_error(path) or choice["load_error"]
         if error:
             messagebox.showerror("Sol offset for VA/VF", f"{path}\n\n{error}")
@@ -1122,8 +1151,7 @@ Controls: SPACE = Record point, Q = Cancel"""
 
     def _set_va_offset_profile(self, path, **detail):
         self.sol_offset_profile = path
-        choice = offset_choice.choose({"enable_sol": True, "sol_gaze_method": self.sol_gaze_method_var.get(),
-                                       offset_choice.SETTING: path})
+        choice = offset_choice.choose({"enable_sol": True, offset_choice.SETTING: path})
         self.lbl_va_offset.config(text=offset_choice.describe(choice)[1])
         session_bundle.app_event("profile_selected", where="settings", path=path or None,
                                  **(choice["summary"] or {}), **detail)
@@ -1142,9 +1170,9 @@ Controls: SPACE = Record point, Q = Cancel"""
             messagebox.showerror("Error", "2D offset calibration module not available.\nPlease install scikit-learn: pip install scikit-learn")
 
     def _set_last_calibrated(self, method=None, timestamp=None):
-        """Remember when the CURRENT user's 3D / 2D profile was made (None = no profile) and show
-        the one for the gaze method in use. The label is shared by both methods and used to be
-        written only when a profile was found, so it kept the previous user's time."""
+        """Remember when the CURRENT user's 2D profile was made (None = no profile) and show it.
+        The label used to be written only when a profile was found, so it kept the previous
+        user's time."""
         if not hasattr(self, '_last_calibrated'):
             self._last_calibrated = {}
         if method is not None:
@@ -2323,6 +2351,16 @@ Controls: SPACE = Record point, Q = Cancel"""
         screen_x, screen_y = scr.get('x', 0), scr.get('y', 0)
 
         gf = None
+        # A short record of every verification (doc/session_bundle.md): when, which webcam
+        # profile (copied), and on how many frames the gaze landed on the screen.
+        username = self.user_var.get().strip() or "anonymous"
+        self._note_identity_changes()
+        bundle = session_bundle.start(
+            APP_DIR / "verify_gaze" / f"{username}_{time.strftime('%Y%m%d_%H%M%S')}", "verify_gaze",
+            user_name=username, operator_code=self.operator_code_var.get(),
+            display={"screen_w_px": W, "screen_h_px": H, "subject_monitor_index": scr_idx},
+            mapping={"gaze_method": "webcam"}, config=self._collect_gui_values())
+        frames = [0, 0]             # frames drawn, frames with the gaze dot on the screen
         self.withdraw()
         try:
             dcfg = DefaultConfig()
@@ -2331,7 +2369,9 @@ Controls: SPACE = Record point, Q = Cancel"""
             webcam = WebCamCamera(webcam_id=cid)
             calib = SVRCalibration(model_save_path=str(calib_path))
             gf = GazeFollower(config=dcfg, calibration=calib, camera=webcam)
+            bundle.profile("webcam", calib_path, gf.calibration.has_calibrated)
             if not gf.calibration.has_calibrated:
+                bundle.finish("aborted", "profile_not_calibrated")
                 messagebox.showerror("Calibration required", "The selected profile is not calibrated.")
                 return
             gf.start_sampling()
@@ -2390,6 +2430,8 @@ Controls: SPACE = Record point, Q = Cancel"""
                                 gaze_ok = True
                 except Exception:
                     pass
+                frames[0] += 1
+                frames[1] += gaze_ok
 
                 s_surf = label_font.render("Gaze: OK" if gaze_ok else "Gaze: --", True,
                                            (0, 180, 0) if gaze_ok else (200, 60, 60))
@@ -2404,6 +2446,7 @@ Controls: SPACE = Record point, Q = Cancel"""
         except Exception as e:
             print(f"[Webcam Preview] Error: {e}")
             traceback.print_exc()
+            bundle.crash(type(e), e, e.__traceback__, where="verify_gaze")
             messagebox.showerror("Webcam Preview Error", str(e))
         finally:
             try:
@@ -2412,6 +2455,8 @@ Controls: SPACE = Record point, Q = Cancel"""
                     gf.release()
             except Exception as e:
                 print(f"[Webcam Preview] Error releasing GazeFollower: {e}")
+            bundle.update(verify_result={"frames": frames[0], "frames_gaze_on_screen": frames[1]})
+            bundle.finish("completed")      # a second finish (not calibrated) does nothing
             try:
                 pygame.quit()
             except Exception:
@@ -3289,7 +3334,7 @@ Controls: SPACE = Record point, Q = Cancel"""
             self.btn_connect_sol.configure(text="Connect")
             self.lbl_sol_status.configure(text="Disconnected", foreground="red")
             self.check_start_button_state()
-            # Disable Sol offset calibration buttons (3D and 2D)
+            # Disable Sol offset calibration buttons
             if hasattr(self, 'btn_start_sol_offset_cal'):
                 self.btn_start_sol_offset_cal.configure(state="disabled")
             if hasattr(self, 'btn_start_sol_2d_offset_cal'):
@@ -3316,7 +3361,7 @@ Controls: SPACE = Record point, Q = Cancel"""
         self.lbl_sol_status.configure(text=msg, foreground="green")
         self.check_start_button_state()
         self.flush_sol_queues()
-        # Enable Sol offset calibration buttons (3D and 2D)
+        # Enable Sol offset calibration buttons
         if hasattr(self, 'btn_start_sol_offset_cal'):
             self.btn_start_sol_offset_cal.configure(state="normal")
         if hasattr(self, 'btn_start_sol_2d_offset_cal'):
@@ -3340,7 +3385,7 @@ Controls: SPACE = Record point, Q = Cancel"""
         self.lbl_sol_status.configure(text=f"Error: {err_msg}", foreground="red")
         self.active_sol_connector = None
         self.check_start_button_state()
-        # Disable Sol offset calibration buttons (3D and 2D)
+        # Disable Sol offset calibration buttons
         if hasattr(self, 'btn_start_sol_offset_cal'):
             self.btn_start_sol_offset_cal.configure(state="disabled")
         if hasattr(self, 'btn_start_sol_2d_offset_cal'):
@@ -3445,6 +3490,8 @@ Controls: SPACE = Record point, Q = Cancel"""
             'webcam_model_choice': self._webcam_model_choice,
             'stim_dur': self.safe_get_float(self.stim_var, 5.0),
             'pass_dur': self.safe_get_float(self.pass_dur_var, 2.0),
+            'hold_max_sample_age_s': self.safe_get_float(self.hold_max_age_var, 0.2),
+            'hold_blink_grace_s': self.safe_get_float(self.hold_blink_grace_var, 0.3),
             'blank_dur': self.safe_get_float(self.blank_var, 1.0),
             'radius': self.safe_get_int(self.rad_var, 400),
             'rotate': self.rotate_var.get(),
@@ -3467,6 +3514,8 @@ Controls: SPACE = Record point, Q = Cancel"""
             'enable_webcam': self.enable_webcam_var.get(),
             'enable_sol': self.enable_sol_var.get(),
             'eval_source': self.eval_source_var.get(),
+            'va_threshold_rule': self.va_threshold_rule_var.get(),
+            'va_conversion': self.va_conversion_var.get(),
 
             # Sol
             'sol_ip': self.sol_ip_var.get(),
@@ -3565,6 +3614,8 @@ Controls: SPACE = Record point, Q = Cancel"""
             'enable_webcam': self.enable_webcam_var.get(),
             'enable_sol': self.enable_sol_var.get(),
             'eval_source': self.eval_source_var.get(),
+            'va_threshold_rule': self.va_threshold_rule_var.get(),
+            'va_conversion': self.va_conversion_var.get(),
 
             # Sol settings
             'sol_ip': self.sol_ip_var.get(),
@@ -3599,6 +3650,8 @@ Controls: SPACE = Record point, Q = Cancel"""
             'gaze_width': self.gaze_width_var.get(),
             'stim_duration': self.stim_var.get(),
             'pass_duration': self.pass_dur_var.get(),
+            'hold_max_sample_age_s': self.hold_max_age_var.get(),
+            'hold_blink_grace_s': self.hold_blink_grace_var.get(),
             'blank_duration': self.blank_var.get(),
             'radius': self.rad_var.get(),
             'rotate': self.rotate_var.get(),
@@ -3776,11 +3829,13 @@ Controls: SPACE = Record point, Q = Cancel"""
             self.collection_label_var,
             self.gaze_color_var, self.gaze_radius_var, self.gaze_width_var,
             self.stim_var, self.pass_dur_var, self.blank_var, self.rad_var,
+            self.hold_max_age_var, self.hold_blink_grace_var,
             self.rotate_var, self.rot_speed_var, self.rot_dir_var,
             self.color_light_var, self.color_dark_var, self.bg_color_var,
             self.scr_width_cm_var, self.view_dist_cm_var,
             self.interval_img_path_var, self.interval_img_dur_var, self.bg_after_inter_dur_var,
             self.enable_webcam_var, self.enable_sol_var, self.eval_source_var,
+            self.va_threshold_rule_var, self.va_conversion_var,
             self.sol_ip_var, self.sol_port_var, self.sol_marker_k_var, self.sol_marker_n_var,
             self.sol_marker_size_var, self.sol_aruco_dict_var,
             self.sol_pose_smooth_var, self.sol_gaze_smooth_var, self.sol_gaze_method_var,
@@ -3857,6 +3912,11 @@ Controls: SPACE = Record point, Q = Cancel"""
             if 'enable_webcam' in data: self.enable_webcam_var.set(data['enable_webcam'])
             if 'enable_sol' in data: self.enable_sol_var.set(data['enable_sol'])
             if 'eval_source' in data: self.eval_source_var.set(data['eval_source'])
+            # Only values this version knows; anything else keeps the default.
+            if data.get('va_threshold_rule') in va_scoring.THRESHOLD_RULES:
+                self.va_threshold_rule_var.set(data['va_threshold_rule'])
+            if data.get('va_conversion') in va_scoring.CONVERSIONS:
+                self.va_conversion_var.set(data['va_conversion'])
 
             if 'sol_ip' in data: self.sol_ip_var.set(data['sol_ip'])
             if 'sol_port' in data: self.sol_port_var.set(str(data['sol_port']))
@@ -3899,6 +3959,8 @@ Controls: SPACE = Record point, Q = Cancel"""
             if 'gaze_width' in data: self.gaze_width_var.set(str(data['gaze_width']))
             if 'stim_duration' in data: self.stim_var.set(str(data['stim_duration']))
             if 'pass_duration' in data: self.pass_dur_var.set(str(data['pass_duration']))
+            if 'hold_max_sample_age_s' in data: self.hold_max_age_var.set(str(data['hold_max_sample_age_s']))
+            if 'hold_blink_grace_s' in data: self.hold_blink_grace_var.set(str(data['hold_blink_grace_s']))
             if 'blank_duration' in data: self.blank_var.set(str(data['blank_duration']))
             if 'radius' in data: self.rad_var.set(str(data['radius']))
             if 'rotate' in data: self.rotate_var.set(data['rotate'])
