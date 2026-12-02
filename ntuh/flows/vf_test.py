@@ -14,6 +14,8 @@ import pygame
 from ntuh.sol.projector import ScreenProjector3D, create_calibration_assets
 from ntuh.recording.recorder import Recorder, DummyRecorder
 from ntuh.recording import session_bundle
+from ntuh.common.identity import output_root
+from ntuh.sol import offset_choice
 from gazefollower import GazeFollower
 from gazefollower.misc import DefaultConfig
 from gazefollower.calibration import SVRCalibration
@@ -35,6 +37,15 @@ from ntuh.ui.tester_dashboard import TesterDashboard
 def run_vf_test(cfg, sol_context=None):
     """Run Visual Field (VF) test - moving stimulus across grid positions."""
     import os as os_module
+
+    # Our Sol offset (REQ-0031): only the profile picked under "Sol offset for VA/VF". Checked
+    # before the test window opens, so a picked file that is gone leaves no window behind.
+    sol_choice = offset_choice.choose(cfg)
+    if sol_choice['load_error']:
+        messagebox.showerror("Error", f"Sol offset profile cannot be used:\n{sol_choice['path']}\n"
+                                      f"{sol_choice['load_error']}")
+        return
+    print(f"[VF Sol] {offset_choice.describe(sol_choice)[1]}")
 
     W = cfg.get('screen_w', 1920)
     H = cfg.get('screen_h', 1080)
@@ -84,8 +95,6 @@ def run_vf_test(cfg, sol_context=None):
         'smoothed_gaze': 0, 'frames_with_gaze_data': 0, 'used_cached_gaze': 0,
     }
 
-    sol_gaze_method = cfg.get('sol_gaze_method', '3D')
-    sol_profile = None      # the Sol offset profile this test looks for (for the session record)
     aruco_markers_px = {}
     aruco_imgs = {}
 
@@ -136,50 +145,10 @@ def run_vf_test(cfg, sol_context=None):
 
         phy_w_m = cfg.get('sol_screen_phy_width_mm', 530.0) / 1000.0
 
-        # Load 2D offset model if using 2D gaze method
-        sol_2d_offset_model = None
-        if sol_gaze_method == '2D':
-            try:
-                from ntuh.sol.offset_calibration_2d import (
-                    get_sol_2d_offset_path, load_sol_2d_offset, Sol2DOffsetModel)
-                sol_profile = {"role": "sol2d_offset", "loaded": False, "looked_for": get_sol_2d_offset_path(
-                    cfg.get('user_name', 'anonymous'), cfg.get('calib_dir', 'calibration_profiles'), create=False)}
-                offset_data = load_sol_2d_offset(cfg.get('user_name', 'anonymous'),
-                                                  Path(cfg.get('calib_dir', 'calibration_profiles')))
-                if offset_data:
-                    sol_2d_offset_model = Sol2DOffsetModel.from_dict(offset_data)
-                    print(f"[VF Sol] Loaded 2D offset model ({sol_2d_offset_model.num_points} pts)")
-                    # Also set on projector for integrated smoothing
-                    if sol_2d_offset_model.is_trained:
-                        sol_projector.set_gaze_2d_offset_model(sol_2d_offset_model)
-                        print(f"[VF Sol] Applied 2D offset model to projector")
-                        sol_profile["loaded"] = True
-                    else:       # recorded as it is: the profile was read but is not applied
-                        sol_profile["load_error"] = "profile read, but the model is not trained"
-            except Exception as e:
-                print(f"[VF Sol] Failed to load 2D offset: {e}")
-                if sol_profile:
-                    sol_profile["load_error"] = e
-
-        # Load 3D offset if using 3D method
-        sol_offset_pitch = 0.0
-        sol_offset_yaw = 0.0
-        if sol_gaze_method == '3D':
-            sol_profile = {"role": "sol3d_offset", "loaded": False,
-                           "looked_for": Path(cfg.get('calib_dir', 'calibration_profiles'))
-                           / f"{cfg.get('user_name', 'anonymous')}_sol_offset.json"}
-            try:
-                from ntuh.sol.offset_calibration import load_sol_offset
-                sol_offset = load_sol_offset(cfg.get('user_name', 'anonymous'),
-                                              Path(cfg.get('calib_dir', 'calibration_profiles')))
-                if sol_offset:
-                    sol_offset_pitch = sol_offset.get('pitch_offset_rad', 0.0)
-                    sol_offset_yaw = sol_offset.get('yaw_offset_rad', 0.0)
-                    print(f"[VF Sol] Loaded 3D offset: pitch={math.degrees(sol_offset_pitch):.2f} yaw={math.degrees(sol_offset_yaw):.2f}")
-                    sol_profile["loaded"] = True
-            except Exception as e:
-                print(f"[VF Sol] Failed to load 3D offset: {e}")
-                sol_profile["load_error"] = e
+        # Our Sol offset: only the picked profile, applied in 2D (REQ-0031).
+        if sol_choice['model'] is not None:
+            sol_projector.set_gaze_2d_offset_model(sol_choice['model'])
+            print(f"[VF Sol] Applied 2D offset model to projector")
 
         # Start background detection AFTER scene stream is resumed and offset models loaded
         sol_projector.start_background_detection(
@@ -191,16 +160,15 @@ def run_vf_test(cfg, sol_context=None):
     if cfg.get('practice_mode', False):
         recorder = DummyRecorder()
     else:
-        recorder = Recorder(output_dir="VF_output", subject_id=cfg.get('user_name', 'test'), is_va=False,
+        recorder = Recorder(output_dir=str(output_root("vf")), subject_id=cfg.get('user_name', 'test'),
+                            session_num=cfg.get('repeat_index', 1), is_va=False,
                             screen_max_height=(720 if cfg.get('rec_resolution') == "1280x720" else 1080))
     # Session bundle (doc/session_bundle.md); nothing in practice mode, which has no folder.
     bundle = session_bundle.start(getattr(recorder, 'session_dir', None), 'vf', cfg=cfg)
     # Which calibration profiles this test looked for, and what it found (with a copy of each).
     if cfg['enable_webcam']:
         bundle.profile("webcam", cfg['calib_dir'], loaded=True)    # without one the test did not start
-    if sol_profile:
-        bundle.profile(sol_profile["role"], sol_profile["looked_for"], sol_profile["loaded"],
-                       applied=True, load_error=sol_profile.get("load_error"))
+    offset_choice.record(bundle, sol_choice)
 
     # [NEW] Sol gaze-quality tracker + tester dashboard (mirrors the VA test)
     sol_quality = (SolQualityTracker(window_sec=cfg.get('sol_quality_window', 3.0))
@@ -213,7 +181,8 @@ def run_vf_test(cfg, sol_context=None):
         tester_rect = resolve_tester_rect(cfg)
         if cfg.get('enable_webcam') or cfg.get('enable_sol'):
             dashboard = TesterDashboard(gf, sol_quality, dash_state, cfg, tester_rect=tester_rect,
-                                        session_dir=getattr(recorder, 'session_dir', None))
+                                        session_dir=getattr(recorder, 'session_dir', None),
+                                        calib_status=offset_choice.describe(sol_choice))
             dashboard.start()
             print(f"[VF Dashboard] Examiner dashboard started (rect: {tester_rect})" if tester_rect
                   else "[VF Dashboard] No separate Examiner Screen - collecting quality, no window.")
@@ -402,33 +371,11 @@ def run_vf_test(cfg, sol_context=None):
                         g2d = latest_gaze.combined.gaze_2d
                         sol_raw = (g2d.x, g2d.y)
 
-                    if sol_gaze_method == '2D' and sol_projector.is_homography_valid():
+                    if sol_projector.is_homography_valid():
                         if sol_raw:
                             screen_pt = sol_projector.project_gaze_2d_to_screen(sol_raw, apply_smoothing=True)
                             if screen_pt:
                                 sol_mapped = (int(screen_pt[0]), int(screen_pt[1]))
-                    elif sol_gaze_method == '3D' and sol_projector.is_calibrated():
-                        left_o = latest_gaze.left_eye.gaze.origin
-                        right_o = latest_gaze.right_eye.gaze.origin
-                        origin_mm = np.array([(left_o.x + right_o.x) / 2, (left_o.y + right_o.y) / 2, (left_o.z + right_o.z) / 2])
-                        g3d = latest_gaze.combined.gaze_3d
-                        point_mm = np.array([g3d.x, g3d.y, g3d.z])
-                        direction = point_mm - origin_mm
-                        norm = np.linalg.norm(direction)
-                        if norm > 0:
-                            direction_unit = direction / norm
-                            if sol_offset_pitch != 0 or sol_offset_yaw != 0:
-                                cp, sp = math.cos(sol_offset_pitch), math.sin(sol_offset_pitch)
-                                cy_r, sy_r = math.cos(sol_offset_yaw), math.sin(sol_offset_yaw)
-                                Rp = np.array([[1, 0, 0], [0, cp, -sp], [0, sp, cp]])
-                                Ry = np.array([[cy_r, 0, sy_r], [0, 1, 0], [-sy_r, 0, cy_r]])
-                                direction_unit = Ry @ Rp @ direction_unit
-                            origin_m = origin_mm / 1000.0
-                            screen_pt_m = sol_projector.project_gaze_to_screen(origin_m, direction_unit)
-                            if screen_pt_m is not None:
-                                pix = sol_projector.physical_to_pixels(screen_pt_m, W, phy_w_m)
-                                if pix:
-                                    sol_mapped = (int(pix[0]), int(pix[1]))
                 except Exception:
                     pass
 
@@ -840,8 +787,8 @@ def run_vf_test(cfg, sol_context=None):
         if results and not cfg.get('practice_mode', False):
             import pandas as pd
             df = pd.DataFrame(results)
-            Path("VF_output").mkdir(parents=True, exist_ok=True)
-            csv_path = f"VF_output/vf_{cfg.get('user_name', 'test')}.csv"
+            output_root("vf").mkdir(parents=True, exist_ok=True)
+            csv_path = output_root("vf") / f"vf_{cfg.get('user_name', 'test')}.csv"
             df.to_csv(csv_path, index=False)
             print(f"[VF Test] Results saved to {csv_path}")
 
@@ -861,6 +808,10 @@ def run_vf_test(cfg, sol_context=None):
             "app": "VA_center_opt", "app_version": get_version("VA_center_opt"),
             "finished": not quit_requested, "n_points": total, "n_pass": pass_count,
             "points": results})
+
+        # Nothing is recorded on the summary screen: finish the videos now (the finally below
+        # stays as the safety net; a second close does nothing).
+        recorder.close()
 
         # Show summary
         if results:
