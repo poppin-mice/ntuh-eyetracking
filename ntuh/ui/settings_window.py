@@ -28,6 +28,7 @@ from ntuh.recording import session_bundle
 from ntuh.common.app_env import APP_DIR, LAST_SETTINGS_FILE
 from ntuh.common.optics import px_to_cm, screen_width_deg_from_cm
 from ntuh.version import get_version
+from ntuh.vavf import va_scoring
 from ntuh.common.pygame_utils import ensure_pygame_focus
 from ntuh.common.win_monitors import (centered_on_monitor_at, get_monitor_info_windows,
                                       monitor_dpi_scale, screen_options, valid_screen_option)
@@ -38,6 +39,8 @@ from ntuh.ui.face_overlay import (
 from ntuh.ui.widgets import Camera, ScrollableFrame
 from ntuh.ui.calib_status import draw_calib_status
 from ntuh.sol import calib_gate, stability
+from ntuh.sol import offset_choice
+from ntuh.common import identity
 from ntuh.tracking.sol_session import run_sol_worker
 
 try:
@@ -45,15 +48,6 @@ try:
     from ntuh.sol.projector import ScreenProjector3D, create_calibration_assets
 except ImportError:
     SDK_AVAILABLE = False
-
-try:
-    from ntuh.sol.offset_calibration import (
-        apply_angular_offset, load_sol_offset, save_sol_offset, clear_sol_offset,
-        SolOffsetCalibrator,
-    )
-    SOL_OFFSET_AVAILABLE = True
-except ImportError:
-    SOL_OFFSET_AVAILABLE = False
 
 try:
     from ntuh.sol.offset_calibration_2d import (
@@ -142,8 +136,16 @@ class SettingsWindow(tk.Tk):
         self.calib_dir_var = tk.StringVar(value=str(self.default_calib_dir))
 
         # --- General Vars ---
-        self.user_var = tk.StringVar(value="anonymous")
+        self.user_var = tk.StringVar(value="")   # derived from subject + condition, shown read-only
         self.operator_code_var = tk.StringVar(value="")   # who runs the test; a code, never a name
+        # Start-screen identity (B-D09). Subject and condition are not remembered between runs.
+        self.subject_code_var = tk.StringVar(value="")
+        self.condition_var = tk.StringVar(value="")       # "C3  <description>" or "" (none)
+        self.repeat_var = tk.StringVar(value="1")         # run number, pre-selected (computed)
+        self._repeat_suggested = 1
+        self.collection_label_var = tk.StringVar(value="")   # remembered for the day
+        self.subject_code_regex = identity.DEFAULT_SUBJECT_CODE_REGEX   # settings key subject_code_regex
+        self._identity_lock = identity.IdentityLock()
         # Sol built-in (Chronus) calibration: the SDK cannot report it, so the operator confirms it.
         self.sol_builtin_done_var = tk.BooleanVar(value=False)     # not remembered between runs
         self.sol_builtin_done_at = None                            # when it was ticked (ISO time)
@@ -153,6 +155,9 @@ class SettingsWindow(tk.Tk):
         self.gaze_width_var  = tk.StringVar(value="4")
         self.stim_var   = tk.StringVar(value="5.0")
         self.pass_dur_var = tk.StringVar(value="2.0")
+        # VA pass rule (ntuh/vavf/hold_tracker.py). Defaults are the audit's suggestion, to be confirmed.
+        self.hold_max_age_var = tk.StringVar(value="0.2")       # a gaze sample older than this does not count
+        self.hold_blink_grace_var = tk.StringVar(value="0.3")   # a hold survives this long without valid gaze
         self.blank_var  = tk.StringVar(value="1.0")
         self.rad_var    = tk.StringVar(value="400")
         self.rotate_var = tk.BooleanVar(value=False)
@@ -171,6 +176,9 @@ class SettingsWindow(tk.Tk):
         self.enable_webcam_var = tk.BooleanVar(value=True)
         self.enable_sol_var = tk.BooleanVar(value=True)
         self.eval_source_var = tk.StringVar(value="Sol") # Webcam, Sol, Both (Both logic TBD, usually primary)
+        # How the VA result is reported (ntuh/vavf/va_scoring.py). Both are provisional choices.
+        self.va_threshold_rule_var = tk.StringVar(value=va_scoring.DEFAULT_THRESHOLD_RULE)
+        self.va_conversion_var = tk.StringVar(value=va_scoring.DEFAULT_CONVERSION)
 
         # [NEW] Sol Vars
         self.sol_ip_var = tk.StringVar(value="192.168.1.100")
@@ -182,7 +190,7 @@ class SettingsWindow(tk.Tk):
         # sol_screen_phy_width_var removed, using scr_width_cm_var * 10
         self.sol_pose_smooth_var = tk.StringVar(value="1.0")
         self.sol_gaze_smooth_var = tk.StringVar(value="1.0")
-        self.sol_gaze_method_var = tk.StringVar(value="2D")  # "3D" or "2D"
+        self.sol_gaze_method_var = tk.StringVar(value="2D")  # always "2D": 3D retired (REQ-0034)
         self.sol_quality_window_var = tk.StringVar(value="3.0")  # Rolling window (s) for live gaze-quality gauge
         # Webcam face-guide (oval) geometry, settable on the Webcam tab
         self.webcam_oval_size_var = tk.StringVar(value="0.30")
@@ -367,9 +375,15 @@ class SettingsWindow(tk.Tk):
 
         # Watch for username changes to update user-dependent displays (offset calibration status)
         self.user_var.trace_add("write", self._on_username_changed)
+        # The User Name and the run number follow the start-screen fields; the run number is
+        # computed again whenever the window comes back (after a test).
+        for var in (self.subject_code_var, self.condition_var):
+            var.trace_add("write", self._on_identity_fields_changed)
+        self.experiment_type_var.trace_add("write", lambda *a: self._suggest_repeat_index())
+        self.bind("<Map>", lambda e: self._suggest_repeat_index() if e.widget is self else None)
+        self._on_identity_fields_changed()
 
         # Update offset displays after loading settings (delayed to ensure UI is ready)
-        self.after(200, self.update_sol_offset_display)
         self.after(200, self.update_sol_2d_offset_display)
 
         # Live px->cm readout for VA circle radius (req: cm field)
@@ -639,9 +653,38 @@ class SettingsWindow(tk.Tk):
         # ── Section 1: User & Tracker ──
         grp_user = ttk.LabelFrame(parent, text="User & Tracker"); grp_user.pack(fill="x", padx=10, pady=5)
         r = 0
+        # Who and what this session is (B-D09): chosen here, never typed as one free-text name.
+        ttk.Label(grp_user, text="Subject Code:", font=l_font).grid(row=r, column=0, sticky="w", **pad)
+        self.entry_user = ttk.Entry(grp_user, textvariable=self.subject_code_var, font=e_font, width=20)
+        self.entry_user.grid(row=r, column=1, sticky="w", **pad)
+        self.lbl_subject_hint = ttk.Label(grp_user, text="", font=self.f_hint)
+        self.lbl_subject_hint.grid(row=r, column=2, sticky="w", **pad); r += 1
+        ttk.Label(grp_user, text="Condition:", font=l_font).grid(row=r, column=0, sticky="w", **pad)
+        self.cmb_condition = ttk.Combobox(grp_user, textvariable=self.condition_var, state="readonly",
+                                          font=e_font, width=42,
+                                          values=[""] + [f"{c}  {d}" for c, d in calib_gate.CONDITIONS.items()])
+        self.cmb_condition.grid(row=r, column=1, columnspan=2, sticky="w", **pad); r += 1
+        ttk.Label(grp_user, text="Run (第幾次):", font=l_font).grid(row=r, column=0, sticky="w", **pad)
+        self.cmb_repeat = ttk.Combobox(grp_user, textvariable=self.repeat_var, state="readonly",
+                                       font=e_font, width=5, values=[str(i) for i in range(1, 11)])
+        self.cmb_repeat.grid(row=r, column=1, sticky="w", **pad)
+        ttk.Label(grp_user, text="computed: same subject + condition + test today, + 1",
+                  font=self.f_hint, foreground="gray").grid(row=r, column=2, sticky="w", **pad); r += 1
+        ttk.Label(grp_user, text="Collection:", font=l_font).grid(row=r, column=0, sticky="w", **pad)
+        ttk.Entry(grp_user, textvariable=self.collection_label_var, font=e_font, width=20).grid(
+            row=r, column=1, sticky="w", **pad)
+        ttk.Label(grp_user, text="收測場次, e.g. 20261124_NH (kept for the day)",
+                  font=self.f_hint, foreground="gray").grid(row=r, column=2, sticky="w", **pad); r += 1
         ttk.Label(grp_user, text="User Name:", font=l_font).grid(row=r, column=0, sticky="w", **pad)
-        self.entry_user = ttk.Entry(grp_user, textvariable=self.user_var, font=e_font, width=20)
-        self.entry_user.grid(row=r, column=1, sticky="w", **pad); r += 1
+        ttk.Entry(grp_user, textvariable=self.user_var, font=e_font, width=20, state="readonly").grid(
+            row=r, column=1, sticky="w", **pad)
+        lock_frame = ttk.Frame(grp_user)
+        lock_frame.grid(row=r, column=2, sticky="w", **pad); r += 1
+        self.btn_unlock_identity = ttk.Button(lock_frame, text="Unlock", state="disabled",
+                                              command=self._unlock_identity)
+        self.btn_unlock_identity.pack(side="left")
+        self.lbl_identity_lock = ttk.Label(lock_frame, text="", font=self.f_hint, foreground="#c00000")
+        self.lbl_identity_lock.pack(side="left", padx=6)
 
         ttk.Label(grp_user, text="Operator Code:", font=l_font).grid(row=r, column=0, sticky="w", **pad)
         ttk.Entry(grp_user, textvariable=self.operator_code_var, font=e_font, width=20).grid(
@@ -656,6 +699,18 @@ class SettingsWindow(tk.Tk):
 
         ttk.Label(grp_user, text="Evaluation Source:", font=l_font).grid(row=r, column=0, sticky="w", **pad)
         ttk.Combobox(grp_user, textvariable=self.eval_source_var, values=["Webcam", "Sol"], state="readonly", font=e_font).grid(row=r, column=1, sticky="w", **pad); r += 1
+
+        # VA result: which threshold is reported, and whether it is also shown as a decimal acuity.
+        ttk.Label(grp_user, text="VA Threshold Rule:", font=l_font).grid(row=r, column=0, sticky="w", **pad)
+        ttk.Combobox(grp_user, textvariable=self.va_threshold_rule_var, values=list(va_scoring.THRESHOLD_RULES),
+                     state="readonly", font=e_font, width=22).grid(row=r, column=1, sticky="w", **pad)
+        ttk.Label(grp_user, text="(provisional - every rule's value is saved in va_result.json)",
+                  font=self.f_hint, foreground="gray").grid(row=r, column=2, sticky="w", padx=8); r += 1
+        ttk.Label(grp_user, text="VA Conversion:", font=l_font).grid(row=r, column=0, sticky="w", **pad)
+        ttk.Combobox(grp_user, textvariable=self.va_conversion_var, values=list(va_scoring.CONVERSIONS),
+                     state="readonly", font=e_font, width=22).grid(row=r, column=1, sticky="w", **pad)
+        ttk.Label(grp_user, text="(none = show cpd only; cpd_div_30 = cpd / 30; cpd_div_20_legacy = the old table)",
+                  font=self.f_hint, foreground="gray").grid(row=r, column=2, sticky="w", padx=8); r += 1
 
         ttk.Checkbutton(grp_user, text="Show Gaze Marker during Test", variable=self.show_gaze_marker_var).grid(row=r, column=0, columnspan=2, sticky="w", **pad); r += 1
 
@@ -694,6 +749,17 @@ class SettingsWindow(tk.Tk):
 
         ttk.Label(self.grp_va_stim, text="Pass Duration (s):", font=l_font).grid(row=r, column=0, sticky="w", **pad)
         ttk.Spinbox(self.grp_va_stim, textvariable=self.pass_dur_var, from_=0.1, to=10.0, increment=0.1, font=e_font, width=10).grid(row=r, column=1, sticky="w", **pad); r += 1
+
+        # Only valid, fresh gaze counts toward the Pass Duration (the VA pass rule).
+        ttk.Label(self.grp_va_stim, text="Max Gaze Age (s):", font=l_font).grid(row=r, column=0, sticky="w", **pad)
+        ttk.Spinbox(self.grp_va_stim, textvariable=self.hold_max_age_var, from_=0.05, to=1.0, increment=0.05, font=e_font, width=10).grid(row=r, column=1, sticky="w", **pad)
+        ttk.Label(self.grp_va_stim, text="(a gaze sample older than this does not count toward the pass)",
+                  font=self.f_hint, foreground="gray").grid(row=r, column=2, sticky="w", **pad); r += 1
+
+        ttk.Label(self.grp_va_stim, text="Blink Grace (s):", font=l_font).grid(row=r, column=0, sticky="w", **pad)
+        ttk.Spinbox(self.grp_va_stim, textvariable=self.hold_blink_grace_var, from_=0.0, to=1.0, increment=0.05, font=e_font, width=10).grid(row=r, column=1, sticky="w", **pad)
+        ttk.Label(self.grp_va_stim, text="(the hold pauses this long without valid gaze, then starts over)",
+                  font=self.f_hint, foreground="gray").grid(row=r, column=2, sticky="w", **pad); r += 1
 
         ttk.Label(self.grp_va_stim, text="Blank Duration (s):", font=l_font).grid(row=r, column=0, sticky="w", **pad)
         ttk.Spinbox(self.grp_va_stim, textvariable=self.blank_var, from_=0.2, to=10.0, increment=0.1, font=e_font, width=10).grid(row=r, column=1, sticky="w", **pad); r += 1
@@ -917,10 +983,7 @@ class SettingsWindow(tk.Tk):
         # Gaze Method
         grp_gaze = ttk.LabelFrame(parent, text="Gaze Mapping Method"); grp_gaze.pack(fill="x", padx=10, pady=5)
         ttk.Label(grp_gaze, text="Method:", font=l_font).grid(row=0, column=0, **pad)
-        gaze_methods = ["3D", "2D"]
-        self.cmb_gaze_method = ttk.Combobox(grp_gaze, textvariable=self.sol_gaze_method_var, values=gaze_methods, state="readonly", width=20)
-        self.cmb_gaze_method.grid(row=0, column=1, **pad)
-        ttk.Label(grp_gaze, text="3D: Ray-plane intersection (uses gaze_3d)", font=self.f_hint, foreground="gray").grid(row=1, column=0, columnspan=2, sticky="w", **pad)
+        ttk.Label(grp_gaze, text="2D", font=l_font).grid(row=0, column=1, sticky="w", **pad)
         ttk.Label(grp_gaze, text="2D: Homography mapping (uses gaze_2d)", font=self.f_hint, foreground="gray").grid(row=2, column=0, columnspan=2, sticky="w", **pad)
         self.btn_clear_homography = ttk.Button(grp_gaze, text="Clear Homography Cache", command=self._clear_homography_cache)
         self.btn_clear_homography.grid(row=0, column=2, **pad)
@@ -957,16 +1020,8 @@ class SettingsWindow(tk.Tk):
         ttk.Label(grp_preview, text="Press Q or ESC to exit preview", font=self.f_hint, foreground="gray").grid(row=3, column=0, columnspan=4, sticky="w", **pad)
 
     def build_sol_offset_tab(self, parent, l_font, e_font):
-        """Build the Sol Offset Calibration tab (simplified, auto-detects 2D/3D method)."""
+        """Build the Sol Offset Calibration tab (2D offset calibration)."""
         pad = self.ui_pad  # Use dynamic padding
-
-        # Info label showing current gaze method
-        method_frame = ttk.Frame(parent)
-        method_frame.pack(fill="x", padx=10, pady=5)
-        ttk.Label(method_frame, text="Current Gaze Method:", font=l_font).pack(side="left")
-        self.lbl_current_gaze_method = ttk.Label(method_frame, text="3D", font=self.f_big, foreground="blue")
-        self.lbl_current_gaze_method.pack(side="left", padx=10)
-        ttk.Label(method_frame, text="(Set in Sol Settings tab)", font=self.f_hint, foreground="gray").pack(side="left")
 
         # Target Settings
         grp_target = ttk.LabelFrame(parent, text="Calibration Settings")
@@ -1005,16 +1060,9 @@ class SettingsWindow(tk.Tk):
         # Display Settings moved to the General tab (Screen & Viewing): the same two monitors are
         # used by the VA/VF test and the accuracy test, not only by Sol calib.
 
-        # Current Offset Status (shows both 3D and 2D)
+        # Current Offset Status
         grp_status = ttk.LabelFrame(parent, text="Current Offset Status")
         grp_status.pack(fill="x", padx=10, pady=5)
-
-        # 3D offset status
-        ttk.Label(grp_status, text="3D Offset:", font=self.f_head).grid(row=0, column=0, sticky="w", **pad)
-        self.lbl_sol_offset_pitch = ttk.Label(grp_status, text="Pitch: --", font=l_font)
-        self.lbl_sol_offset_pitch.grid(row=0, column=1, sticky="w", **pad)
-        self.lbl_sol_offset_yaw = ttk.Label(grp_status, text="Yaw: --", font=l_font)
-        self.lbl_sol_offset_yaw.grid(row=0, column=2, sticky="w", **pad)
 
         # 2D offset status
         ttk.Label(grp_status, text="2D Offset:", font=self.f_head).grid(row=1, column=0, sticky="w", **pad)
@@ -1026,6 +1074,16 @@ class SettingsWindow(tk.Tk):
         self.lbl_sol_offset_timestamp = ttk.Label(grp_status, text="Last Calibrated: Never", font=self.f_body)
         self.lbl_sol_offset_timestamp.grid(row=2, column=0, columnspan=3, sticky="w", **pad)
 
+        # Our offset in VA/VF (REQ-0031): OFF unless a profile is picked here. Not saved between runs.
+        grp_va_offset = ttk.LabelFrame(parent, text="Sol offset for VA/VF")
+        grp_va_offset.pack(fill="x", padx=10, pady=5)
+        self.sol_offset_profile = ""
+        self.lbl_va_offset = ttk.Label(grp_va_offset, text=offset_choice.describe(offset_choice.choose({}))[1],
+                                       font=l_font, wraplength=700)
+        self.lbl_va_offset.pack(side="left", **pad)
+        ttk.Button(grp_va_offset, text="OFF", command=lambda: self._set_va_offset_profile("")).pack(side="right", padx=5)
+        ttk.Button(grp_va_offset, text="Select profile...", command=self._pick_va_offset_profile).pack(side="right", padx=5)
+
         # Buttons
         btn_frame = ttk.Frame(parent)
         btn_frame.pack(fill="x", padx=10, pady=10)
@@ -1036,7 +1094,7 @@ class SettingsWindow(tk.Tk):
         # Keep reference for 2D button (same button, auto-detects method)
         self.btn_start_sol_2d_offset_cal = self.btn_start_sol_offset_cal
 
-        self.btn_clear_sol_offset = ttk.Button(btn_frame, text="Clear Offset", command=self.clear_sol_offset_auto)
+        self.btn_clear_sol_offset = ttk.Button(btn_frame, text="Clear Offset", command=self.clear_sol_2d_offset)
         self.btn_clear_sol_offset.pack(side="left", padx=5)
 
         self.lbl_sol_offset_connect_note = ttk.Label(btn_frame, text="(Connect Sol glasses first)", foreground="gray")
@@ -1052,82 +1110,68 @@ class SettingsWindow(tk.Tk):
         grp_instr = ttk.LabelFrame(parent, text="Instructions")
         grp_instr.pack(fill="x", padx=10, pady=5)
 
-        instr_text = """1. Connect Sol glasses in 'Sol Settings' tab and select Gaze Method (2D/3D).
+        instr_text = """1. Connect Sol glasses in 'Sol Settings' tab.
 2. Select a target image above.
 3. Click 'Start Calibration' - target appears on user screen.
 4. Have user look at each target. Press SPACE when gaze is stable.
 5. Repeat for all calibration points.
 
-• 3D Method: Corrects angular offset (pitch/yaw) in camera frame.
 • 2D Method: Uses IDW/constant offset for position-dependent correction.
 
 Controls: SPACE = Record point, Q = Cancel"""
 
         ttk.Label(grp_instr, text=instr_text, font=self.f_body, justify="left").pack(anchor="w", **pad)
 
-        # Bind gaze method variable to update display
-        self.sol_gaze_method_var.trace_add("write", lambda *args: self._update_gaze_method_display())
-
         # Load current offset on tab creation
-        self.after(100, self.update_sol_offset_display)
         self.after(100, self.update_sol_2d_offset_display)
-        self.after(100, self._update_gaze_method_display)
 
-    def _update_gaze_method_display(self):
-        """Update the gaze method display label."""
-        method = self.sol_gaze_method_var.get()
-        if hasattr(self, 'lbl_current_gaze_method'):
-            self.lbl_current_gaze_method.config(text=method, foreground="blue" if method == "3D" else "green")
-        self._set_last_calibrated()
+    def _pick_va_offset_profile(self):
+        """Pick the Sol 2D offset profile VA/VF apply: from the Sol profile folder only, shown
+        with its user name, time and points; one not made today needs a confirm."""
+        folder = self.calib_dir_var.get().strip() or "calibration_profiles"
+        path = filedialog.askopenfilename(parent=self, initialdir=folder, title="Sol offset for VA/VF",
+                                          filetypes=[("Sol 2D offset profile", "*" + offset_choice.SUFFIX)])
+        if not path:
+            return
+        choice = offset_choice.choose({"enable_sol": True, offset_choice.SETTING: path})
+        error = offset_choice.pick_error(path, folder) or choice["load_error"]
+        if error:
+            messagebox.showerror("Sol offset for VA/VF", f"{path}\n\n{error}")
+            return
+        s = choice["summary"]
+        old = not offset_choice.made_today(s["calibration_timestamp"])
+        if old and not messagebox.askyesno(
+                "Sol offset for VA/VF",
+                f"這個校正檔不是今天做的 / This profile was NOT made today:\n\n{Path(path).name}\n"
+                f"user {s['username']}, {s['n_points']} pts, {s['calibration_timestamp']}\n\n"
+                f"仍要在 VA/VF 套用？ Apply it to VA/VF anyway?"):
+            return
+        self._set_va_offset_profile(path, not_today_confirmed=old)
+
+    def _set_va_offset_profile(self, path, **detail):
+        self.sol_offset_profile = path
+        choice = offset_choice.choose({"enable_sol": True, offset_choice.SETTING: path})
+        self.lbl_va_offset.config(text=offset_choice.describe(choice)[1])
+        session_bundle.app_event("profile_selected", where="settings", path=path or None,
+                                 **(choice["summary"] or {}), **detail)
 
     def start_sol_offset_calibration_auto(self):
-        """Start offset calibration based on current gaze method (2D or 3D)."""
-        method = self.sol_gaze_method_var.get()
-        print(f"[Offset Cal] Starting calibration for {method} method")
-
-        if method == "2D":
-            if SOL_2D_OFFSET_AVAILABLE:
-                self.start_sol_2d_offset_calibration()
-            else:
-                messagebox.showerror("Error", "2D offset calibration module not available.\nPlease install scikit-learn: pip install scikit-learn")
-        else:
-            self.start_sol_offset_calibration()
-
-    def clear_sol_offset_auto(self):
-        """Clear offset based on current gaze method."""
-        method = self.sol_gaze_method_var.get()
-        if method == "2D":
-            self.clear_sol_2d_offset()
-        else:
-            self.clear_sol_offset()
-
-    def update_sol_offset_display(self):
-        """Update the Sol offset status display (3D offset)."""
-        if not SOL_OFFSET_AVAILABLE:
-            self.lbl_sol_offset_pitch.config(text="Pitch: N/A")
-            self.lbl_sol_offset_yaw.config(text="Yaw: N/A")
+        """Start the Sol 2D offset calibration (the 3D one was retired, REQ-0034)."""
+        print("[Offset Cal] Starting calibration for 2D method")
+        # A calibration belongs to one subject and condition: both stay fixed from here until
+        # that condition's accuracy test is completed.
+        if not self._identity_ready(need_condition=True):
             return
-
-        username = self.user_var.get().strip() or "anonymous"
-        offset_data = load_sol_offset(username, Path(self.calib_dir_var.get()))
-
-        if offset_data:
-            pitch_deg = offset_data.get('pitch_offset_deg', 0)
-            yaw_deg = offset_data.get('yaw_offset_deg', 0)
-            timestamp = offset_data.get('calibration_timestamp', 'Unknown')
-
-            self.lbl_sol_offset_pitch.config(text=f"Pitch: {pitch_deg:.2f}°")
-            self.lbl_sol_offset_yaw.config(text=f"Yaw: {yaw_deg:.2f}°")
+        self._lock_identity_for_calibration()
+        if SOL_2D_OFFSET_AVAILABLE:
+            self.start_sol_2d_offset_calibration()
         else:
-            timestamp = None
-            self.lbl_sol_offset_pitch.config(text="Pitch: --")
-            self.lbl_sol_offset_yaw.config(text="Yaw: --")
-        self._set_last_calibrated("3D", timestamp)
+            messagebox.showerror("Error", "2D offset calibration module not available.\nPlease install scikit-learn: pip install scikit-learn")
 
     def _set_last_calibrated(self, method=None, timestamp=None):
-        """Remember when the CURRENT user's 3D / 2D profile was made (None = no profile) and show
-        the one for the gaze method in use. The label is shared by both methods and used to be
-        written only when a profile was found, so it kept the previous user's time."""
+        """Remember when the CURRENT user's 2D profile was made (None = no profile) and show it.
+        The label used to be written only when a profile was found, so it kept the previous
+        user's time."""
         if not hasattr(self, '_last_calibrated'):
             self._last_calibrated = {}
         if method is not None:
@@ -1445,8 +1489,10 @@ Controls: SPACE = Record point, Q = Cancel"""
         view_dist_cm = self.safe_get_float(self.view_dist_cm_var, 60.0)
         screen_width_cm = self.safe_get_float(self.scr_width_cm_var, 53.0)
         bundle = session_bundle.start(
-            APP_DIR / "calibration_sessions" / f"{username}_{time.strftime('%Y%m%d_%H%M%S')}",
+            identity.output_root("sol2d_calibration") / identity.session_folder_name(
+                "sol2d_calibration", username, None, time.strftime('%Y%m%d_%H%M%S')),
             "sol2d_calibration", user_name=username, operator_code=self.operator_code_var.get(),
+            identity=self._identity_fields("sol2d_calibration"),
             display={"screen_w_px": screen_w, "screen_h_px": screen_h, "screen_width_cm": screen_width_cm,
                      "view_dist_cm": view_dist_cm, "dpi_scale": monitor_dpi_scale(screen_x + 1, screen_y + 1),
                      "subject_monitor_index": self.test_screen_monitor().get('index'),
@@ -1665,7 +1711,7 @@ Controls: SPACE = Record point, Q = Cancel"""
                 # Check homography status and quality (strict mode for calibration)
                 homography_ready = sol_projector.is_homography_valid(strict=True)
 
-                # Periodic diagnostic, same as the 3D calibrator has. "Waiting for ArUco
+                # Periodic diagnostic. "Waiting for ArUco
                 # markers" has three very different causes - no scene frames reaching us, frames
                 # but no markers detected, or markers but too few for a strict homography - and
                 # the status bar cannot tell them apart.
@@ -1951,160 +1997,6 @@ Controls: SPACE = Record point, Q = Cancel"""
             self.deiconify()
             self.after(100, self.update_sol_2d_offset_display)
 
-    def start_sol_offset_calibration(self):
-        """Start the Sol offset calibration process."""
-        if not SOL_OFFSET_AVAILABLE:
-            messagebox.showerror("Error", "Sol offset calibration module not available.")
-            return
-
-        if not self.is_sol_connected:
-            messagebox.showerror("Error", "Sol glasses not connected. Please connect in 'Sol Settings' tab first.")
-            return
-
-        if self.sol_cam_params is None:
-            messagebox.showerror("Error", "Sol camera parameters not available.")
-            return
-
-        # Get current screen dimensions (will be overridden by pygame)
-        info = pygame.display.Info() if pygame.get_init() else None
-
-        # Prepare ArUco assets
-        aruco_dict_key = self.sol_aruco_dict_var.get()
-        aruco_dict_map = {
-            "DICT_4X4_50": cv2.aruco.DICT_4X4_50,
-            "DICT_4X4_100": cv2.aruco.DICT_4X4_100,
-            "DICT_4X4_250": cv2.aruco.DICT_4X4_250,
-            "DICT_5X5_250": cv2.aruco.DICT_5X5_250,
-            "DICT_6X6_250": cv2.aruco.DICT_6X6_250,
-        }
-        selected_dict_id = aruco_dict_map.get(aruco_dict_key, cv2.aruco.DICT_4X4_250)
-        adict = cv2.aruco.getPredefinedDictionary(selected_dict_id)
-
-        # Get screen dimensions (use temp pygame init)
-        pygame.init()
-        screen_info = pygame.display.Info()
-        screen_w, screen_h = screen_info.current_w, screen_info.current_h
-        pygame.quit()
-
-        # Create ArUco markers
-        sol_cfg_for_assets = {
-            'marker_k': self.safe_get_int(self.sol_marker_k_var, 6),
-            'marker_n': self.safe_get_int(self.sol_marker_n_var, 4),
-            'marker_pattern_size': self.safe_get_int(self.sol_marker_size_var, 80)
-        }
-        aruco_markers_px, aruco_imgs = create_calibration_assets(screen_w, screen_h, adict, sol_cfg_for_assets)
-        marker_container_size = sol_cfg_for_assets['marker_pattern_size'] + 30
-
-        # Physical screen width in meters
-        screen_width_m = self.safe_get_float(self.scr_width_cm_var, 53.0) / 100.0
-
-        # Create projector
-        cam_matrix = self.sol_cam_params.get('cam_matrix')
-        dist_coeffs = self.sol_cam_params.get('dist_coeffs')
-        if cam_matrix is None:
-            cam_matrix = np.array([[screen_w, 0, screen_w / 2], [0, screen_w, screen_h / 2], [0, 0, 1]], dtype=float)
-            dist_coeffs = np.zeros(5)
-
-        sol_projector = ScreenProjector3D(cam_matrix, dist_coeffs, adict,
-                                         smoothing_factor=self.safe_get_float(self.sol_pose_smooth_var, 0.1))
-
-        # Restore cached homography from previous preview session
-        if self.sol_cached_homography is not None:
-            sol_projector.set_homography(self.sol_cached_homography)
-            print(f"[Offset Cal] Restored cached homography from preview")
-
-        # Start background detection
-        sol_projector.start_background_detection(
-            sol_cfg_for_assets['marker_pattern_size'] / screen_w * screen_width_m,
-            aruco_markers_px,
-            marker_container_size,
-            screen_w, screen_h, screen_width_m
-        )
-
-        # Create calibrator
-        calibrator = SolOffsetCalibrator(
-            sol_projector=sol_projector,
-            sol_gaze_queue=self.sol_gaze_queue,
-            sol_scene_queue=self.sol_scene_queue,
-            screen_width_m=screen_width_m,
-            aruco_markers_px=aruco_markers_px,
-            aruco_imgs=aruco_imgs,
-            marker_container_size=marker_container_size
-        )
-
-        # Set flag to prevent flush_sol_queues from stealing frames
-        self.in_sol_offset_calibration = True
-
-        # Resume scene stream for calibration (may have been paused when returning to settings)
-        if self.active_sol_connector:
-            self.active_sol_connector.resume_scene_stream()
-
-        # Hide settings window during calibration
-        self.withdraw()
-
-        # Parse screen indices from dropdown selections (format: "0: Model Name (1920x1080)")
-        def parse_screen_idx(combo_value):
-            try:
-                return int(combo_value.split(':')[0].strip())
-            except:
-                return 0
-
-        user_screen_idx = parse_screen_idx(self.sol_offset_user_screen_var.get())
-        tester_screen_idx = parse_screen_idx(self.sol_offset_tester_screen_var.get())
-
-        try:
-            # Run calibration
-            result = calibrator.run_calibration(
-                num_points=self.safe_get_int(self.sol_offset_num_points_var, 5),
-                target_image_path=self.sol_offset_target_img_var.get().strip() or None,
-                target_size_px=self.safe_get_int(self.sol_offset_target_size_var, 100),
-                user_screen_idx=user_screen_idx,
-                tester_screen_idx=tester_screen_idx,
-                monitor_info=self.monitor_info_list if hasattr(self, 'monitor_info_list') else None
-            )
-
-            if result:
-                # Save result
-                username = self.user_var.get().strip() or "anonymous"
-                save_sol_offset(username, Path(self.calib_dir_var.get()), result)
-                messagebox.showinfo("Success",
-                                   f"Calibration complete!\n\n"
-                                   f"Pitch offset: {result['pitch_offset_deg']:.2f} deg\n"
-                                   f"Yaw offset: {result['yaw_offset_deg']:.2f} deg\n"
-                                   f"Points used: {result['num_calibration_points']}")
-            else:
-                messagebox.showwarning("Cancelled", "Calibration was cancelled.")
-
-        except Exception as e:
-            messagebox.showerror("Error", f"Calibration failed: {e}")
-        finally:
-            # Reset calibration flag
-            self.in_sol_offset_calibration = False
-            # Stop background detection
-            sol_projector.stop_background_detection()
-            # Pause scene stream when returning to settings to avoid native crash
-            if self.active_sol_connector:
-                self.active_sol_connector.pause_scene_stream()
-            # Show settings window again
-            self.deiconify()
-            self.update_sol_offset_display()
-
-    def clear_sol_offset(self):
-        """Clear the Sol offset calibration file."""
-        if not SOL_OFFSET_AVAILABLE:
-            return
-
-        username = self.user_var.get().strip() or "anonymous"
-        if messagebox.askyesno("Confirm", f"Clear Sol offset calibration for user '{username}'?"):
-            self._note_identity_changes()
-            path = Path(self.calib_dir_var.get()) / f"{username}_sol_offset.json"
-            existed = path.exists()
-            cleared = clear_sol_offset(username, Path(self.calib_dir_var.get()))
-            session_bundle.app_event("clear_offset", method="3D", user_name=username, file=str(path),
-                                     existed=existed, cleared=bool(cleared))
-            self.update_sol_offset_display()
-            messagebox.showinfo("Cleared", "Sol offset calibration cleared.")
-
     def preview_sol_gaze(self):
         """Preview Sol gaze mapping with ArUco markers on screen."""
         if not self.is_sol_connected:
@@ -2342,64 +2234,28 @@ Controls: SPACE = Record point, Q = Cancel"""
                         print("[Sol Preview] scene worker could not recover; exiting preview")
                         running = False
 
-                    # Process gaze based on selected method
-                    gaze_method = self.sol_gaze_method_var.get()
+                    # Process gaze (2D homography mapping, the only gaze method)
                     debug_this_frame = (frame_count % 100 == 0)
 
                     if latest_gaze is not None:
                         try:
-                            if gaze_method == "2D":
-                                h_valid = sol_projector.is_homography_valid()
-                                if not h_valid:
-                                    if debug_this_frame:
-                                        print(f"[Sol Preview] Frame {frame_count}: method=2D, homography NOT valid")
-                                else:
-                                    has_g2d = hasattr(latest_gaze.combined, 'gaze_2d')
-                                    if not has_g2d:
-                                        if debug_this_frame:
-                                            print(f"[Sol Preview] Frame {frame_count}: method=2D, homography OK, but gaze_2d attribute MISSING (attrs: {[a for a in dir(latest_gaze.combined) if not a.startswith('_')]})")
-                                    else:
-                                        g2d = latest_gaze.combined.gaze_2d
-                                        gaze_2d_pt = (g2d.x, g2d.y)
-                                        screen_pt = sol_projector.project_gaze_2d_to_screen(gaze_2d_pt)
-                                        if screen_pt:
-                                            current_gaze_pt = screen_pt
-                                        elif debug_this_frame:
-                                            print(f"[Sol Preview] Frame {frame_count}: method=2D, gaze_2d=({g2d.x:.1f}, {g2d.y:.1f}), project returned None")
-                            elif gaze_method == "3D":
-                                cal_ok = sol_projector.is_calibrated()
-                                if not cal_ok:
-                                    if debug_this_frame:
-                                        print(f"[Sol Preview] Frame {frame_count}: method=3D, pose NOT calibrated")
-                                else:
-                                    left_o = latest_gaze.left_eye.gaze.origin
-                                    right_o = latest_gaze.right_eye.gaze.origin
-                                    gaze_origin_mm = np.array([
-                                        (left_o.x + right_o.x) / 2.0,
-                                        (left_o.y + right_o.y) / 2.0,
-                                        (left_o.z + right_o.z) / 2.0
-                                    ])
-                                    g3d = latest_gaze.combined.gaze_3d
-                                    gaze_point_mm = np.array([g3d.x, g3d.y, g3d.z])
-                                    gaze_direction_vec = gaze_point_mm - gaze_origin_mm
-                                    norm = np.linalg.norm(gaze_direction_vec)
-                                    if norm > 0:
-                                        gaze_direction_unit = gaze_direction_vec / norm
-                                        gaze_origin_m = gaze_origin_mm / 1000.0
-                                        screen_pt_m = sol_projector.project_gaze_to_screen(gaze_origin_m, gaze_direction_unit)
-                                        if screen_pt_m is not None:
-                                            pix = sol_projector.physical_to_pixels(screen_pt_m, screen_w, screen_width_m)
-                                            if pix:
-                                                current_gaze_pt = (int(pix[0]), int(pix[1]))
-                                            elif debug_this_frame:
-                                                print(f"[Sol Preview] Frame {frame_count}: method=3D, physical_to_pixels returned None")
-                                        elif debug_this_frame:
-                                            print(f"[Sol Preview] Frame {frame_count}: method=3D, project_gaze_to_screen returned None")
-                                    elif debug_this_frame:
-                                        print(f"[Sol Preview] Frame {frame_count}: method=3D, gaze direction norm=0")
-                            else:
+                            h_valid = sol_projector.is_homography_valid()
+                            if not h_valid:
                                 if debug_this_frame:
-                                    print(f"[Sol Preview] Frame {frame_count}: unknown method '{gaze_method}'")
+                                    print(f"[Sol Preview] Frame {frame_count}: method=2D, homography NOT valid")
+                            else:
+                                has_g2d = hasattr(latest_gaze.combined, 'gaze_2d')
+                                if not has_g2d:
+                                    if debug_this_frame:
+                                        print(f"[Sol Preview] Frame {frame_count}: method=2D, homography OK, but gaze_2d attribute MISSING (attrs: {[a for a in dir(latest_gaze.combined) if not a.startswith('_')]})")
+                                else:
+                                    g2d = latest_gaze.combined.gaze_2d
+                                    gaze_2d_pt = (g2d.x, g2d.y)
+                                    screen_pt = sol_projector.project_gaze_2d_to_screen(gaze_2d_pt)
+                                    if screen_pt:
+                                        current_gaze_pt = screen_pt
+                                    elif debug_this_frame:
+                                        print(f"[Sol Preview] Frame {frame_count}: method=2D, gaze_2d=({g2d.x:.1f}, {g2d.y:.1f}), project returned None")
                         except Exception as e:
                             print(f"[Sol Preview] Gaze processing error: {e}")
                             traceback.print_exc()
@@ -2434,8 +2290,8 @@ Controls: SPACE = Record point, Q = Cancel"""
                             pygame.draw.circle(win, (0, 200, 0), current_gaze_pt, 8)
 
                     # Status bar - show whether using live or cached homography
-                    markers_active = sol_projector.is_homography_valid(strict=True) if gaze_method == "2D" else sol_projector.is_calibrated()
-                    has_homography = sol_projector.is_homography_valid() if gaze_method == "2D" else sol_projector.is_calibrated()
+                    markers_active = sol_projector.is_homography_valid(strict=True)
+                    has_homography = sol_projector.is_homography_valid()
                     if markers_active:
                         aruco_status = "LIVE"
                         aruco_color = (100, 255, 100)
@@ -2445,7 +2301,7 @@ Controls: SPACE = Record point, Q = Cancel"""
                     else:
                         aruco_status = "WAITING"
                         aruco_color = (255, 100, 100)
-                    status_text = f"Method: {gaze_method} | Homography: {aruco_status} | Gaze: {'OK' if current_gaze_pt else 'N/A'} | Press Q/ESC to exit"
+                    status_text = f"Method: 2D | Homography: {aruco_status} | Gaze: {'OK' if current_gaze_pt else 'N/A'} | Press Q/ESC to exit"
 
                     pygame.draw.rect(win, (0, 0, 0), (0, screen_h - 50, screen_w, 50))
                     text_surf = font.render(status_text, True, (255, 255, 255))
@@ -2528,6 +2384,16 @@ Controls: SPACE = Record point, Q = Cancel"""
         screen_x, screen_y = scr.get('x', 0), scr.get('y', 0)
 
         gf = None
+        # A short record of every verification (doc/session_bundle.md): when, which webcam
+        # profile (copied), and on how many frames the gaze landed on the screen.
+        username = self.user_var.get().strip() or "anonymous"
+        self._note_identity_changes()
+        bundle = session_bundle.start(
+            APP_DIR / "verify_gaze" / f"{username}_{time.strftime('%Y%m%d_%H%M%S')}", "verify_gaze",
+            user_name=username, operator_code=self.operator_code_var.get(),
+            display={"screen_w_px": W, "screen_h_px": H, "subject_monitor_index": scr_idx},
+            mapping={"gaze_method": "webcam"}, config=self._collect_gui_values())
+        frames = [0, 0]             # frames drawn, frames with the gaze dot on the screen
         self.withdraw()
         try:
             dcfg = DefaultConfig()
@@ -2536,7 +2402,9 @@ Controls: SPACE = Record point, Q = Cancel"""
             webcam = WebCamCamera(webcam_id=cid)
             calib = SVRCalibration(model_save_path=str(calib_path))
             gf = GazeFollower(config=dcfg, calibration=calib, camera=webcam)
+            bundle.profile("webcam", calib_path, gf.calibration.has_calibrated)
             if not gf.calibration.has_calibrated:
+                bundle.finish("aborted", "profile_not_calibrated")
                 messagebox.showerror("Calibration required", "The selected profile is not calibrated.")
                 return
             gf.start_sampling()
@@ -2595,6 +2463,8 @@ Controls: SPACE = Record point, Q = Cancel"""
                                 gaze_ok = True
                 except Exception:
                     pass
+                frames[0] += 1
+                frames[1] += gaze_ok
 
                 s_surf = label_font.render("Gaze: OK" if gaze_ok else "Gaze: --", True,
                                            (0, 180, 0) if gaze_ok else (200, 60, 60))
@@ -2609,6 +2479,7 @@ Controls: SPACE = Record point, Q = Cancel"""
         except Exception as e:
             print(f"[Webcam Preview] Error: {e}")
             traceback.print_exc()
+            bundle.crash(type(e), e, e.__traceback__, where="verify_gaze")
             messagebox.showerror("Webcam Preview Error", str(e))
         finally:
             try:
@@ -2617,6 +2488,8 @@ Controls: SPACE = Record point, Q = Cancel"""
                     gf.release()
             except Exception as e:
                 print(f"[Webcam Preview] Error releasing GazeFollower: {e}")
+            bundle.update(verify_result={"frames": frames[0], "frames_gaze_on_screen": frames[1]})
+            bundle.finish("completed")      # a second finish (not calibrated) does nothing
             try:
                 pygame.quit()
             except Exception:
@@ -2721,7 +2594,14 @@ Controls: SPACE = Record point, Q = Cancel"""
         status.grid(row=2, column=0, columnspan=2, sticky="w", **pad)
         chosen = [None]
 
+        def mismatch():
+            # Picked again on purpose: it must be the Condition of the General tab, which names
+            # the folder and the profile (a test is never saved under another condition's name).
+            return calib_gate.condition_mismatch(var.get().split()[0], self._condition_code())
+
         def start():
+            if mismatch():          # Start is disabled then; this is the safety net
+                return
             chosen[0] = var.get().split()[0]
             dlg.destroy()
 
@@ -2732,6 +2612,11 @@ Controls: SPACE = Record point, Q = Cancel"""
         ttk.Button(btns, text="Cancel", command=dlg.destroy).pack(side="left")
 
         def on_pick(_event=None):
+            wrong = mismatch()
+            if wrong:               # said as soon as it is picked, not only when Start is pressed
+                status.config(text=wrong, fg="#c00000")
+                btn_start.config(state="disabled")
+                return
             gate = calib_gate.decide_gate(var.get().split()[0], profile)
             colour = {"green": "#0a7d0a", "grey": "#555555", "red": "#c00000"}[calib_gate.icon_state(gate.status)]
             status.config(text="\n".join(calib_gate.describe(gate, profile, profile_name)), fg=colour)
@@ -2797,6 +2682,8 @@ Controls: SPACE = Record point, Q = Cancel"""
             return
         if self.sol_cam_params is None:
             messagebox.showerror("Error", "Sol camera parameters not available.")
+            return
+        if not self._identity_ready(need_condition=True):
             return
 
         from datetime import datetime
@@ -2886,11 +2773,11 @@ Controls: SPACE = Record point, Q = Cancel"""
         # The session folder and its bundle exist from the START of the test (the folder used to
         # appear only with the report), so an aborted or crashed test leaves its evidence too.
         self._note_identity_changes()
-        out_dir = str(APP_DIR / "accuracy_test" / acc.report_dir_name(
-            username, gate.condition, f"{datetime.now():%Y%m%d_%H%M%S}"))
+        out_dir = str(identity.output_root("accuracy_test") / identity.session_folder_name(
+            "accuracy_test", username, None, f"{datetime.now():%Y%m%d_%H%M%S}"))
         bundle = session_bundle.start(
             out_dir, "accuracy_test", user_name=username, operator_code=self.operator_code_var.get(),
-            condition_code=gate.condition,
+            condition_code=gate.condition, identity=self._identity_fields("accuracy_test"),
             display={"screen_w_px": screen_w, "screen_h_px": screen_h, "screen_width_cm": screen_width_cm,
                      "view_dist_cm": view_dist_cm, "dpi_scale": monitor_dpi_scale(screen_x + 1, screen_y + 1),
                      "subject_monitor_index": screen.get('index'),
@@ -3431,6 +3318,7 @@ Controls: SPACE = Record point, Q = Cancel"""
         else:
             end_session()
             messagebox.showinfo("Accuracy Test", "Aborted - no points recorded.")
+        self._accuracy_test_ended(gate.condition, bundle.meta.get("status") == "completed")
 
     def _connect_inprocess_sol(self):
         """(Re)establish the in-process Sol connection used by VA/VF tests + calibration.
@@ -3494,7 +3382,7 @@ Controls: SPACE = Record point, Q = Cancel"""
             self.btn_connect_sol.configure(text="Connect")
             self.lbl_sol_status.configure(text="Disconnected", foreground="red")
             self.check_start_button_state()
-            # Disable Sol offset calibration buttons (3D and 2D)
+            # Disable Sol offset calibration buttons
             if hasattr(self, 'btn_start_sol_offset_cal'):
                 self.btn_start_sol_offset_cal.configure(state="disabled")
             if hasattr(self, 'btn_start_sol_2d_offset_cal'):
@@ -3521,7 +3409,7 @@ Controls: SPACE = Record point, Q = Cancel"""
         self.lbl_sol_status.configure(text=msg, foreground="green")
         self.check_start_button_state()
         self.flush_sol_queues()
-        # Enable Sol offset calibration buttons (3D and 2D)
+        # Enable Sol offset calibration buttons
         if hasattr(self, 'btn_start_sol_offset_cal'):
             self.btn_start_sol_offset_cal.configure(state="normal")
         if hasattr(self, 'btn_start_sol_2d_offset_cal'):
@@ -3545,7 +3433,7 @@ Controls: SPACE = Record point, Q = Cancel"""
         self.lbl_sol_status.configure(text=f"Error: {err_msg}", foreground="red")
         self.active_sol_connector = None
         self.check_start_button_state()
-        # Disable Sol offset calibration buttons (3D and 2D)
+        # Disable Sol offset calibration buttons
         if hasattr(self, 'btn_start_sol_offset_cal'):
             self.btn_start_sol_offset_cal.configure(state="disabled")
         if hasattr(self, 'btn_start_sol_2d_offset_cal'):
@@ -3590,6 +3478,33 @@ Controls: SPACE = Record point, Q = Cancel"""
         # Stop webcam preview to release camera before test
         self.stop_preview()
         self._note_identity_changes()
+        if not practice_mode and not self._identity_ready(need_condition=False):
+            return
+        # The run number: the computed one, unless the operator picked another (that is logged).
+        computed = identity.next_run(self._run_kind(), self.user_var.get()) if self.user_var.get() else 1
+        try:
+            run = int(self.repeat_var.get())
+        except ValueError:
+            run = self._repeat_suggested
+        if run == self._repeat_suggested:
+            run = computed
+        elif not practice_mode:
+            session_bundle.app_event("repeat_index_manual", computed=computed, chosen=run)
+
+        # The profile picked for VA/VF stays when the User Name changes: one made under another
+        # name (the previous subject's) is applied only after a confirm (REQ-0031).
+        picked = getattr(self, 'sol_offset_profile', "") if self.enable_sol_var.get() else ""
+        other = offset_choice.other_user(picked, self.user_var.get().strip() or "anonymous")
+        if other is not None:
+            go = messagebox.askyesno(
+                "Sol offset for VA/VF",
+                f"選的校正檔是「{other}」的，不是目前的 User Name / The picked profile was made "
+                f"under User Name '{other}', not the current one:\n\n{Path(picked).name}\n\n"
+                f"仍要套用並開始？ Apply it and start anyway?\n(No = 不開始 / do not start)")
+            session_bundle.app_event("profile_selected", where="start_confirm", path=picked,
+                                     username=other, other_user_confirmed=go)
+            if not go:
+                return
 
         # Validation — fallback to anonymous_9pt if no valid calibration profile
         if self.enable_webcam_var.get():
@@ -3623,10 +3538,17 @@ Controls: SPACE = Record point, Q = Cancel"""
         self.cfg = {
             # General
             'user_name': self.user_var.get(),
+            'subject_code': self.subject_code_var.get(),
+            'condition_code': self._condition_code(),
+            'repeat_index': run,
+            'repeat_index_computed': computed,
+            'collection_label': self.collection_label_var.get().strip(),
             'operator_code': self.operator_code_var.get().strip(),
             'calib_dir': self.calib_dir_var.get().strip(),
             'stim_dur': self.safe_get_float(self.stim_var, 5.0),
             'pass_dur': self.safe_get_float(self.pass_dur_var, 2.0),
+            'hold_max_sample_age_s': self.safe_get_float(self.hold_max_age_var, 0.2),
+            'hold_blink_grace_s': self.safe_get_float(self.hold_blink_grace_var, 0.3),
             'blank_dur': self.safe_get_float(self.blank_var, 1.0),
             'radius': self.safe_get_int(self.rad_var, 400),
             'rotate': self.rotate_var.get(),
@@ -3649,6 +3571,8 @@ Controls: SPACE = Record point, Q = Cancel"""
             'enable_webcam': self.enable_webcam_var.get(),
             'enable_sol': self.enable_sol_var.get(),
             'eval_source': self.eval_source_var.get(),
+            'va_threshold_rule': self.va_threshold_rule_var.get(),
+            'va_conversion': self.va_conversion_var.get(),
 
             # Sol
             'sol_ip': self.sol_ip_var.get(),
@@ -3660,7 +3584,8 @@ Controls: SPACE = Record point, Q = Cancel"""
             'sol_screen_phy_width_mm': self.safe_get_float(self.scr_width_cm_var, 53.0) * 10.0, # Convert cm to mm
             'sol_pose_smooth': self.safe_get_float(self.sol_pose_smooth_var, 0.1),
             'sol_gaze_smooth': self.safe_get_float(self.sol_gaze_smooth_var, 0.15),
-            'sol_gaze_method': self.sol_gaze_method_var.get(),  # "3D" or "2D"
+            'sol_gaze_method': self.sol_gaze_method_var.get(),  # always "2D" (REQ-0034)
+            'sol_offset_profile': getattr(self, 'sol_offset_profile', ""),  # "" = OFF (REQ-0031)
             'sol_quality_window': self.safe_get_float(self.sol_quality_window_var, 3.0),
             # Both screens: resolve_tester_rect compares them to decide whether any
             # examiner view may open at all.
@@ -3733,6 +3658,11 @@ Controls: SPACE = Record point, Q = Cancel"""
         return {
             # General settings
             'user_name': self.user_var.get(),
+            'subject_code': self.subject_code_var.get(),        # recorded, not restored
+            'condition_code': self._condition_code(),           # recorded, not restored
+            'collection_label': self.collection_label_var.get(),
+            'collection_label_date': time.strftime('%Y%m%d'),
+            'subject_code_regex': self.subject_code_regex,
             'operator_code': self.operator_code_var.get(),
             'chronus_participant': self.chronus_participant_var.get(),
             'calib_dir': self.calib_dir_var.get(),
@@ -3741,6 +3671,8 @@ Controls: SPACE = Record point, Q = Cancel"""
             'enable_webcam': self.enable_webcam_var.get(),
             'enable_sol': self.enable_sol_var.get(),
             'eval_source': self.eval_source_var.get(),
+            'va_threshold_rule': self.va_threshold_rule_var.get(),
+            'va_conversion': self.va_conversion_var.get(),
 
             # Sol settings
             'sol_ip': self.sol_ip_var.get(),
@@ -3777,6 +3709,8 @@ Controls: SPACE = Record point, Q = Cancel"""
             'gaze_width': self.gaze_width_var.get(),
             'stim_duration': self.stim_var.get(),
             'pass_duration': self.pass_dur_var.get(),
+            'hold_max_sample_age_s': self.hold_max_age_var.get(),
+            'hold_blink_grace_s': self.hold_blink_grace_var.get(),
             'blank_duration': self.blank_var.get(),
             'radius': self.rad_var.get(),
             'rotate': self.rotate_var.get(),
@@ -3833,6 +3767,80 @@ Controls: SPACE = Record point, Q = Cancel"""
         self._logged_identity = now
         self._note_sol_builtin()         # picks up an edited Chronus participant code as well
 
+    # ---------- start-screen identity (B-D09; logic in ntuh/common/identity.py) ----------
+    def _condition_code(self):
+        return (self.condition_var.get().split() or [""])[0]
+
+    def _run_kind(self):
+        return "vf" if self.experiment_type_var.get() == "VF" else "va"
+
+    def _on_identity_fields_changed(self, *_):
+        """Subject code or condition changed: check the code, derive the User Name, suggest the run."""
+        subject = self.subject_code_var.get()
+        error = identity.subject_code_error(subject, self.subject_code_regex)
+        self.user_var.set("" if error else identity.user_name(subject, self._condition_code()))
+        self.lbl_subject_hint.config(text=error or "OK", foreground="#c00000" if error else "#0a7d0a")
+        self._suggest_repeat_index()
+
+    def _suggest_repeat_index(self):
+        """Pre-select the computed run number of the selected test (VA / VF)."""
+        n = identity.next_run(self._run_kind(), self.user_var.get()) if self.user_var.get() else 1
+        self._repeat_suggested = n
+        self.cmb_repeat.config(values=[str(i) for i in range(1, max(10, n) + 1)])
+        self.repeat_var.set(str(n))
+
+    def _identity_ready(self, need_condition):
+        """A valid subject code, and a condition when need_condition; else say why and refuse."""
+        error = identity.subject_code_error(self.subject_code_var.get(), self.subject_code_regex)
+        if not error and need_condition and not self._condition_code():
+            error = "請先在 General 頁選擇測試條件 / choose the Condition on the General tab first"
+        if error:
+            messagebox.showerror("受試者 / Subject", error, parent=self)
+        return not error
+
+    def _identity_fields(self, kind):
+        """The start-screen fields for session_meta.json, with the run number computed for `kind`
+        (call it before the session folder exists)."""
+        n = identity.next_run(kind, self.user_var.get())
+        return {"subject_code": self.subject_code_var.get(), "condition_code": self._condition_code(),
+                "repeat_index": n, "repeat_index_computed": n,
+                "collection_label": self.collection_label_var.get().strip()}
+
+    def _show_identity_lock(self):
+        held = self._identity_lock.held
+        self.entry_user.config(state="disabled" if held else "normal")
+        self.cmb_condition.config(state="disabled" if held else "readonly")
+        self.btn_unlock_identity.config(state="normal" if held else "disabled")
+        self.lbl_identity_lock.config(text=(f"鎖定至 {held[1]} 準確度測驗完成 / locked until the {held[1]} "
+                                            f"accuracy test is completed") if held else "")
+
+    def _lock_identity_for_calibration(self):
+        subject, condition = self.subject_code_var.get(), self._condition_code()
+        self._identity_lock.calibration_started(subject, condition)
+        session_bundle.app_event("identity_locked", subject_code=subject, condition_code=condition)
+        self._show_identity_lock()
+
+    def _accuracy_test_ended(self, condition, completed):
+        if self._identity_lock.accuracy_test_ended(condition, completed):
+            session_bundle.app_event("identity_unlocked", reason="accuracy_test_completed",
+                                     condition_code=condition)
+            self._show_identity_lock()
+
+    def _unlock_identity(self):
+        """The operator's explicit way out of the lock (wrong subject, test not run); logged."""
+        held = self._identity_lock.held
+        if not held or not messagebox.askyesno(
+                "解除鎖定 / Unlock",
+                f"受試者 {held[0]}、條件 {held[1]} 的準確度測驗還沒完成。確定要解除鎖定？\n"
+                f"The {held[1]} accuracy test of {held[0]} is not completed. Unlock anyway?",
+                parent=self):
+            return
+        self._identity_lock.unlock()
+        session_bundle.app_event("identity_unlocked", reason="operator", subject_code=held[0],
+                                 condition_code=held[1],
+                                 operator_code=self.operator_code_var.get().strip() or None)
+        self._show_identity_lock()
+
     def _note_sol_builtin(self):
         """Hand the operator's Sol built-in calibration confirmation to the session record."""
         session_bundle.note_sol_builtin(self.sol_builtin_done_var.get(), self.sol_builtin_done_at,
@@ -3876,13 +3884,16 @@ Controls: SPACE = Record point, Q = Cancel"""
         """Attach trace callbacks to all settings variables for auto-save."""
         tracked_vars = [
             self.user_var, self.operator_code_var, self.chronus_participant_var, self.calib_dir_var,
+            self.collection_label_var,
             self.gaze_color_var, self.gaze_radius_var, self.gaze_width_var,
             self.stim_var, self.pass_dur_var, self.blank_var, self.rad_var,
+            self.hold_max_age_var, self.hold_blink_grace_var,
             self.rotate_var, self.rot_speed_var, self.rot_dir_var,
             self.color_light_var, self.color_dark_var, self.bg_color_var,
             self.scr_width_cm_var, self.view_dist_cm_var,
             self.interval_img_path_var, self.interval_img_dur_var, self.bg_after_inter_dur_var,
             self.enable_webcam_var, self.enable_sol_var, self.eval_source_var,
+            self.va_threshold_rule_var, self.va_conversion_var,
             self.sol_ip_var, self.sol_port_var, self.sol_marker_k_var, self.sol_marker_n_var,
             self.sol_marker_size_var, self.sol_aruco_dict_var,
             self.sol_pose_smooth_var, self.sol_gaze_smooth_var, self.sol_gaze_method_var,
@@ -3948,7 +3959,11 @@ Controls: SPACE = Record point, Q = Cancel"""
                 data = json.load(f)
 
             # Apply all settings
-            if 'user_name' in data: self.user_var.set(data['user_name'])
+            # The User Name is derived and subject / condition are chosen anew each run; the
+            # collection label is kept for the day it was entered.
+            if data.get('collection_label_date') == time.strftime('%Y%m%d'):
+                self.collection_label_var.set(data.get('collection_label', ''))
+            self.subject_code_regex = data.get('subject_code_regex') or self.subject_code_regex
             if 'calib_dir' in data: self.calib_dir_var.set(data['calib_dir'])
             if 'operator_code' in data: self.operator_code_var.set(data['operator_code'])
             if 'chronus_participant' in data: self.chronus_participant_var.set(data['chronus_participant'])
@@ -3956,6 +3971,11 @@ Controls: SPACE = Record point, Q = Cancel"""
             if 'enable_webcam' in data: self.enable_webcam_var.set(data['enable_webcam'])
             if 'enable_sol' in data: self.enable_sol_var.set(data['enable_sol'])
             if 'eval_source' in data: self.eval_source_var.set(data['eval_source'])
+            # Only values this version knows; anything else keeps the default.
+            if data.get('va_threshold_rule') in va_scoring.THRESHOLD_RULES:
+                self.va_threshold_rule_var.set(data['va_threshold_rule'])
+            if data.get('va_conversion') in va_scoring.CONVERSIONS:
+                self.va_conversion_var.set(data['va_conversion'])
 
             if 'sol_ip' in data: self.sol_ip_var.set(data['sol_ip'])
             if 'sol_port' in data: self.sol_port_var.set(str(data['sol_port']))
@@ -3965,7 +3985,11 @@ Controls: SPACE = Record point, Q = Cancel"""
             if 'sol_aruco_dict' in data: self.sol_aruco_dict_var.set(data['sol_aruco_dict'])
             if 'sol_pose_smooth' in data: self.sol_pose_smooth_var.set(str(data['sol_pose_smooth']))
             if 'sol_gaze_smooth' in data: self.sol_gaze_smooth_var.set(str(data['sol_gaze_smooth']))
-            if 'sol_gaze_method' in data: self.sol_gaze_method_var.set(data['sol_gaze_method'])
+            if 'sol_gaze_method' in data:
+                method, notice = offset_choice.migrate_gaze_method(data['sol_gaze_method'])
+                self.sol_gaze_method_var.set(method)
+                if notice:
+                    print(notice)
 
             if 'sol_offset_target_img' in data: self.sol_offset_target_img_var.set(data['sol_offset_target_img'])
             if 'sol_offset_target_size' in data: self.sol_offset_target_size_var.set(str(data['sol_offset_target_size']))
@@ -3997,6 +4021,8 @@ Controls: SPACE = Record point, Q = Cancel"""
             if 'gaze_width' in data: self.gaze_width_var.set(str(data['gaze_width']))
             if 'stim_duration' in data: self.stim_var.set(str(data['stim_duration']))
             if 'pass_duration' in data: self.pass_dur_var.set(str(data['pass_duration']))
+            if 'hold_max_sample_age_s' in data: self.hold_max_age_var.set(str(data['hold_max_sample_age_s']))
+            if 'hold_blink_grace_s' in data: self.hold_blink_grace_var.set(str(data['hold_blink_grace_s']))
             if 'blank_duration' in data: self.blank_var.set(str(data['blank_duration']))
             if 'radius' in data: self.rad_var.set(str(data['radius']))
             if 'rotate' in data: self.rotate_var.set(data['rotate'])
@@ -4046,8 +4072,6 @@ Controls: SPACE = Record point, Q = Cancel"""
     def _on_username_changed(self, *args):
         """Called when username changes - update user-dependent displays."""
         # Update offset calibration status displays
-        if hasattr(self, 'lbl_sol_offset_pitch'):
-            self.update_sol_offset_display()
         if hasattr(self, 'lbl_sol_2d_offset_status'):
             self.update_sol_2d_offset_display()
 

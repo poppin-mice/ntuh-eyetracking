@@ -176,6 +176,21 @@ VA_center_opt
            General tab. The accuracy-test folder is created when the test starts and named
            after the start time; accuracy_report.json meta gains started_at (the ten existing
            keys are unchanged). tools/check_session_bundle.py checks the folders.
+    1.8.0  THE VA RESULT CHANGES MEANING. Until now the result screen showed the level the
+           staircase would have shown NEXT ("Final Spatial Freq"), which after a final PASS is
+           2 cpd above anything the subject passed (two field runs reported a level that was
+           never passed), and an "Estimated VA Score" from an uncited cpd / 20 table. It now
+           shows a threshold the subject actually reached, in cpd, by a selectable rule (new
+           setting "VA Threshold Rule": last4_reversal_mean [default, placeholder until agreed
+           with the clinicians], highest_passed, legacy_next_level). A run without 4 reversals
+           reports the highest level passed; 4 FAILs in a row ending at 2 cpd show "Not
+           measurable (<= 2 cpd floor)" instead of 0.1. A decimal acuity is shown only when the
+           new setting "VA Conversion" asks for it (none [default], cpd_div_30,
+           cpd_div_20_legacy). Every result is marked "PROVISIONAL - not for clinical use".
+           New file va_result.json in each VA session folder: every rule's value, the
+           reversals, the trial sequence, the stop reason, both conversions and the old value
+           (legacy.next_level_cpd / legacy.va_score) for comparison with scores already
+           written down. The staircase itself is unchanged; trial_events.csv is unchanged.
     1.9.0  Session bundle v1, part 2 (doc/session_bundle.md). (1.8.0 is the VA threshold
            result.) session_meta.json now says which calibration profiles a test looked for,
            whether each was loaded, its sha256 and which profiles the folder held, and the
@@ -184,25 +199,38 @@ VA_center_opt
            participant code on the Sol tab, stored in every session. Every Sol 2D offset
            calibration run writes its own folder under calibration_sessions/ with the
            per-point statistics and leave-one-out errors (calib_points.csv), a copy of the
-           profile it saved, and whether the save worked. New result files va_result.json and
-           vf_result.json; accuracy_report.json meta gains "result". tools/rescore_session.py
-           scores a session again from its own files into a separate _derived folder.
-    1.12.0 Session bundle v2 for the accuracy test (doc/session_bundle.md): its folder now keeps
-           every Sol sample (sol_gaze_data.csv, VA columns first), every homography
-           (homography_log.csv), targets.csv, points.csv (accuracy_data.csv columns + collect
-           window, sample counts, medians over all / valid samples) and a trial_events.csv, so a
-           test can be mapped again from its files. events.csv gains gate_check, target_show,
-           space_pressed, collect_start/end and h_state_change. accuracy_report.json,
-           accuracy_data.csv and the PNGs are unchanged (headline = 30-frame mean); meta gains
-           session_id. bundle.version is 2 for the accuracy test.
-    1.17.0 The Sol 2D calibration point estimate changed: each point now collects 3 s (setting
-           Collect per Point) and is the median of the steadiest valid second of gaze
-           (steadiest_1s_median) instead of the mean of 30 frames taken right after SPACE; a
-           point without a steady valid second is not accepted (SPACE again). The old mean stays
-           selectable (Point Estimate: legacy_30frame_mean). The calibration folder is bundle v2:
-           sol_gaze_data.csv, homography_log.csv, and calib_points.csv gains collect window,
-           sample counts, estimator and window at the end; the profile records the estimator
-           per point. Fix: sdk_timestamp_ms of sol_gaze_data.csv was 0 (wrong SDK field).
+           profile it saved, and whether the save worked. New result file vf_result.json
+           (va_result.json is from 1.8.0); accuracy_report.json meta gains "result".
+           tools/rescore_session.py scores a session again from its own files into a separate
+           _derived folder.
+    1.10.0 The VA pass rule changed: only VALID, FRESH gaze counts toward the Pass Duration.
+           (1.6.0 - 1.9.0 are the profile guard, the session bundle and the VA threshold
+           result.) Until now a trial took the last mapped Sol gaze point every frame, whether
+           or not the sample behind it was valid, and kept it when no new sample arrived: a
+           frozen point on the target's side passed a trial with no eye detected. On
+           2026-09-18, 4 of 54 passes had under 50 % valid gaze in their last 2 s, one catch
+           trial 0 %. Now (ntuh/vavf/hold_tracker.py, rule version 2) a sample counts only
+           when the glasses report it valid, at least one eye is seen, it could be mapped to
+           the screen in that frame and it is at most 0.2 s old. Without such a sample the
+           timer pauses; after 0.3 s (longer than a blink) the hold starts over, and valid
+           gaze on the other side starts it over at once. The same rule applies when the
+           webcam is the evaluation source. PASS / FAIL can therefore differ from earlier
+           versions on the same gaze. The two thresholds are new settings (VA Stimulus: Max
+           Gaze Age, Blink Grace); their defaults are the audit's suggestion and still to be
+           confirmed. New file trial_quality.csv in each VA session folder: per trial the
+           number of Sol samples, the valid fraction of the trial and of its last Pass
+           Duration, when the passing hold began, the longest time without a sample, the
+           gaps over 0.3 s and the rule version (trial_events.csv is unchanged).
+           tools/replay_va_hold.py replays recorded sessions through the rule.
+    1.11.0 VA and VF no longer apply our Sol offset by User Name (REQ-0031). New setting "Sol
+           offset for VA/VF" on the Sol Calib tab: OFF (default) or a 2D profile picked from
+           the Calibration Folder, shown with its user, points and time (a confirm when not
+           made today, and at Start when it was made under another User Name), applied with
+           the 2D gaze method only. The examiner view shows the
+           status for the whole test; session_meta.json our_calibration.expected = a profile
+           was picked, plus gaze_method; events.csv gains profile_selected.
+    1.15.0 The 3D Sol gaze method and its 3D offset calibration are removed (REQ-0034): 2D
+           is the only method; a saved "3D" setting is read as 2D with a console notice.
 calibration
     1.0.0  Baseline: versioning introduced.
     1.0.1  Multi-screen selection, screen-width (cm) input, image size shown in
@@ -290,23 +318,12 @@ replayer
            unpacked 6, so the first repaint raised inside paintEvent and PyQt6 ended the
            process. The tooltip text now comes from a small Qt-free function that reads the
            whole trial, and it tags a catch trial CATCH, like the trial list does.
-    1.3.0  Calibration / Accuracy session mode: Open Session on an accuracy-test or Sol 2D
-           calibration folder (session_meta.session_kind; bundle v2, no video needed) opens a
-           read-only window: header badges (subject, condition, operator, version, our
-           calibration loaded vs expected, Sol built-in, gate, status; red where they disagree),
-           the subject screen re-drawn from the log with 0.5 s raw / corrected gaze trails, a
-           timeline (targets, collect windows, homography state, validity, crashes, SPACE), a
-           per-point table of logged vs recomputed-from-raw values (red above 0.01 px), and for a
-           calibration run the sample clouds, SD ellipses, leave-one-out errors and the offset
-           field. File > Batch QC export writes one PNG per session and qc_summary.csv into a
-           folder the user picks. Nothing is written into these session folders; VA / VF
-           sessions open exactly as before.
 """
 
 APP_VERSIONS = {
-    "VA_center_opt": "1.17.0",
+    "VA_center_opt": "1.15.0",
     "calibration": "1.3.0",
-    "replayer": "1.3.0",
+    "replayer": "1.2.1",
 }
 
 
