@@ -91,8 +91,17 @@ def test_mode_by_session_kind(acc, cal, tmp_path):
     for kind in ("va", "vf"):
         (tmp_path / qc.META_FILE).write_text(json.dumps({"session_kind": kind}), encoding="utf-8")
         assert qc.session_mode(tmp_path) is None
+        assert qc.refused_kind(tmp_path) is None
     (tmp_path / qc.META_FILE).write_text("{not json", encoding="utf-8")
     assert qc.session_mode(tmp_path) is None
+    assert qc.refused_kind(tmp_path) is None and qc.refused_kind(acc) is None and qc.refused_kind(cal) is None
+
+
+@pytest.mark.parametrize("kind", [k for k in sb.KINDS
+                                  if k not in ("va", "vf", "accuracy_test", "sol2d_calibration")])
+def test_a_kind_the_replayer_does_not_show_is_refused(kind, tmp_path):
+    (tmp_path / qc.META_FILE).write_text(json.dumps({"session_kind": kind}), encoding="utf-8")
+    assert qc.session_mode(tmp_path) is None and qc.refused_kind(tmp_path) == kind
 
 
 def test_load_puts_the_samples_on_the_session_clock(acc):
@@ -374,13 +383,20 @@ def test_open_session_routes_by_kind_and_va_is_unchanged(acc, tmp_path, qapp, mo
     from ntuh.replayer import app as replayer_app
     monkeypatch.setattr(replayer_app, "QSettings", FakeSettings)            # not the user's registry
     va = va_folder(tmp_path)
+    other = tmp_path / "verify_gaze" / "s01_c3_20261124_100500"
+    other.mkdir(parents=True)
+    (other / qc.META_FILE).write_text(json.dumps({"session_kind": "verify_gaze"}), encoding="utf-8")
+    told = []
+    from PyQt6.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, "information", lambda *a: told.append(a[2]))
     win = replayer_app.ReplayerApp()
-    for folder in (va, acc):
+    for folder in (va, acc, other):
         monkeypatch.setattr(replayer_app.QFileDialog, "getExistingDirectory", lambda *a, f=folder: str(f))
         win._open_session()
     assert win.engine.session_dir == str(va) and win.engine.duration == pytest.approx(0.9)
     assert len(win.engine.trial_events_df) == 2 and win.engine.review["trials"]["2"]["label"] == "fail"
     assert [w.view.s["folder"] for w in win._acc_cal_windows] == [acc]
+    assert len(told) == 1 and "verify_gaze" in told[0]                # refused, VA left loaded
     win.engine.set_trial_label(1, "discard")                          # VA review labels: as before
     assert json.loads((va / "review_labels.json").read_text(encoding="utf-8"))["trials"]["1"]["label"] == "discard"
     for w in win._acc_cal_windows:

@@ -34,6 +34,13 @@ def session_mode(folder):
     return MODES.get((read_meta(folder) or {}).get("session_kind"))
 
 
+def refused_kind(folder):
+    """session_kind of a folder the replayer does not show (webcam_calibration, verify_gaze,
+    sol3d_calibration, ...), else None: VA / VF, accuracy test, Sol 2D calibration, no meta."""
+    kind = (read_meta(folder) or {}).get("session_kind")
+    return kind if kind and kind not in MODES and kind not in ("va", "vf") else None
+
+
 def _rows(folder, name):
     return ar._read(folder / name) if (folder / name).is_file() else []
 

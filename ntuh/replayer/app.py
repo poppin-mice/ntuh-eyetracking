@@ -240,6 +240,14 @@ class ReplayerApp(QMainWindow):
         if not d:
             return
         from ntuh.replayer import session_qc
+        kind = session_qc.refused_kind(d)
+        if kind:
+            from PyQt6.QtWidgets import QMessageBox
+            QMessageBox.information(self, "Open Session",
+                                    f"{os.path.basename(d)} is a {kind} session. The replayer opens VA, VF, "
+                                    f"accuracy-test and Sol 2D calibration sessions only.")
+            self._status_label.setText(f"Not opened: {kind} session")
+            return
         if session_qc.session_mode(d):      # accuracy test / Sol calibration: own window, read-only
             from ntuh.replayer.acc_cal_view import AccCalWindow
             self._acc_cal_windows = [w for w in getattr(self, "_acc_cal_windows", []) if w.isVisible()]

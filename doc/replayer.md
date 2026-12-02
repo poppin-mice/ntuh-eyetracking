@@ -109,7 +109,8 @@ An accuracy-test folder (`accuracy_test/...`) or a Sol 2D calibration folder
 (`calibration_sessions/...`) written as bundle v2 (VA_center_opt 1.12.0 / 1.17.0,
 `doc/session_bundle.md`) has no video. **Open Session** recognises it by `session_kind` in
 `session_meta.json` and opens it in its own window. Any other folder (VA, VF, or without
-`session_meta.json`) opens in the video replayer exactly as before.
+`session_meta.json`) opens in the video replayer exactly as before. A folder of another kind
+(`webcam_calibration`, `verify_gaze`, `sol3d_calibration`) is not opened: a message names its kind.
 
 **This window never writes into the session folder** (no `review_labels.json`).
 
