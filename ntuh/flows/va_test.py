@@ -17,6 +17,8 @@ from ntuh.sol.connector import SolConnector, SDK_AVAILABLE
 from ntuh.sol.projector import ScreenProjector3D, create_calibration_assets
 from ntuh.recording.recorder import Recorder, DummyRecorder
 from ntuh.recording import session_bundle
+from ntuh.common.app_env import APP_DIR
+from ntuh.common.identity import output_root
 from gazefollower import GazeFollower
 from gazefollower.misc import DefaultConfig
 from gazefollower.calibration import SVRCalibration
@@ -25,32 +27,35 @@ from ntuh.common.optics import to_rgb_tuple, mean_color_rgb
 from ntuh.common.pygame_utils import ensure_pygame_focus
 from ntuh.common.win_monitors import resolve_tester_rect
 from ntuh.vavf.stimuli import (
-    CATCH_CYCLES_PER_PX, DO_BLUR, VA_RESULT_FILE, VA_STAIRCASE, CatchScheduler, Staircase,
-    build_va_result, catch_trial_cpd, generate_grating_oriented_patch, prepare_patch_grid,
+    CATCH_CYCLES_PER_PX, DO_BLUR, CatchScheduler, Staircase, catch_trial_cpd,
+    generate_grating_oriented_patch, prepare_patch_grid,
 )
+from ntuh.vavf import va_scoring
 from ntuh.version import get_version
 from ntuh.tracking.sol_quality import (
     DashboardState, SolQualityTracker, build_summary_lines, build_quality_summary,
+    sol_sample_usable,
 )
+from ntuh.vavf.hold_tracker import GazeSample, HoldTracker, trial_quality_row
 from ntuh.tracking.sol_session import run_sol_worker
 from ntuh.ui.tester_dashboard import TesterDashboard
 
-try:
-    from ntuh.sol.offset_calibration import load_sol_offset, apply_angular_offset
-    SOL_OFFSET_AVAILABLE = True
-except Exception:
-    SOL_OFFSET_AVAILABLE = False
-    load_sol_offset = apply_angular_offset = None
-
-try:
-    from ntuh.sol.offset_calibration_2d import get_sol_2d_offset_path, load_sol_2d_offset
-    SOL_2D_OFFSET_AVAILABLE = True
-except Exception:
-    SOL_2D_OFFSET_AVAILABLE = False
-    get_sol_2d_offset_path = load_sol_2d_offset = None
+from ntuh.sol import offset_choice
 
 
 def run_test(cfg, sol_context=None):
+    # Our Sol offset (REQ-0031): only the profile picked under "Sol offset for VA/VF", never one
+    # found by the User Name. Applied in 2D, the only gaze method (REQ-0034). Checked before the
+    # test window opens: a picked file that is gone stops the test without leaving a black
+    # window behind.
+    sol_choice = offset_choice.choose(cfg)
+    if sol_choice['load_error']:
+        messagebox.showerror("Error", f"Sol offset profile cannot be used:\n{sol_choice['path']}\n"
+                                      f"{sol_choice['load_error']}")
+        return
+    sol_2d_offset_model = sol_choice['model']
+    print(f"[Sol Offset] {offset_choice.describe(sol_choice)[1]}")
+
     # Use real pixel dimensions from OS (not DPI-scaled pygame.display.Info)
     W = cfg.get('screen_w', 1920)
     H = cfg.get('screen_h', 1080)
@@ -69,6 +74,7 @@ def run_test(cfg, sol_context=None):
     if cfg['enable_webcam']:
         profile_dir = Path(cfg['calib_dir'])
         if not profile_dir.exists():
+            pygame.quit()       # the test does not start: close its window
             messagebox.showerror("Error", "Calibration folder missing")
             return
         dcfg = DefaultConfig()
@@ -78,6 +84,7 @@ def run_test(cfg, sol_context=None):
         calib = SVRCalibration(model_save_path=str(profile_dir))
         gf = GazeFollower(config=dcfg, calibration=calib, camera=webcam)
         if not gf.calibration.has_calibrated:
+            pygame.quit()       # the test does not start: close its window
             messagebox.showerror("Error", "Calibration not found. Run calibration.py first.")
             return
         ensure_pygame_focus()
@@ -106,32 +113,6 @@ def run_test(cfg, sol_context=None):
     }
 
     # [NOTE] Gaze caching is now handled by persistent sol_gaze_pt variable (matches preview behavior)
-
-    # Load Sol offset calibration if available
-    sol_offset = None
-    sol_2d_offset_model = None
-    if cfg['enable_sol'] and SOL_OFFSET_AVAILABLE:
-        username = cfg.get('user_name', 'anonymous')
-        calib_dir = Path(cfg.get('calib_dir', 'calibration_profiles'))
-
-        # Load 3D angular offset (for 3D gaze method)
-        sol_offset = load_sol_offset(username, calib_dir)
-        if sol_offset:
-            print(f"[Sol Offset] Loaded 3D offset for user '{username}':")
-            print(f"             Pitch: {sol_offset['pitch_offset_deg']:.2f} deg ({sol_offset['pitch_offset_rad']:.4f} rad)")
-            print(f"             Yaw: {sol_offset['yaw_offset_deg']:.2f} deg ({sol_offset['yaw_offset_rad']:.4f} rad)")
-        else:
-            print(f"[Sol Offset] No 3D offset calibration found for user '{username}'.")
-
-        # Load 2D offset model (for 2D gaze method)
-        if SOL_2D_OFFSET_AVAILABLE:
-            sol_2d_offset_data = load_sol_2d_offset(username, calib_dir)
-            if sol_2d_offset_data and sol_2d_offset_data.get('model') and sol_2d_offset_data['model'].is_trained:
-                sol_2d_offset_model = sol_2d_offset_data['model']
-                print(f"[Sol 2D Offset] Loaded 2D offset model for user '{username}':")
-                print(f"             Points: {sol_2d_offset_data.get('num_calibration_points', '?')}, Trained: {sol_2d_offset_data.get('calibration_timestamp', '?')}")
-            else:
-                print(f"[Sol 2D Offset] No 2D offset calibration found for user '{username}'. Using raw gaze_2d.")
 
     # Aruco Assets
     aruco_markers_px = {}
@@ -342,7 +323,8 @@ def run_test(cfg, sol_context=None):
         print("[Practice Mode] Using DummyRecorder - no data will be saved")
         recorder = DummyRecorder()
     else:
-        recorder = Recorder(output_dir="VA_output", subject_id=cfg['user_name'], session_num="1", is_va=True,
+        recorder = Recorder(output_dir=str(output_root("va")), subject_id=cfg['user_name'],
+                            session_num=cfg.get('repeat_index', 1), is_va=True,
                             screen_max_height=(720 if cfg.get('rec_resolution') == "1280x720" else 1080))
     # Session bundle: session_meta.json, events.csv and console.log in the session folder
     # (doc/session_bundle.md). Practice mode has no folder, so it writes nothing.
@@ -350,13 +332,7 @@ def run_test(cfg, sol_context=None):
     # Which calibration profiles this test looked for, and what it found (with a copy of each).
     if cfg['enable_webcam']:
         bundle.profile("webcam", cfg['calib_dir'], loaded=True)    # without one the test did not start
-    if cfg['enable_sol'] and SOL_OFFSET_AVAILABLE:
-        method_2d = cfg.get('sol_gaze_method', '3D') == '2D'       # the Sol offset this test applies
-        bundle.profile("sol3d_offset", calib_dir / f"{username}_sol_offset.json", bool(sol_offset),
-                       applied=not method_2d)
-        if SOL_2D_OFFSET_AVAILABLE:
-            bundle.profile("sol2d_offset", get_sol_2d_offset_path(username, calib_dir, create=False),
-                           sol_2d_offset_model is not None, applied=method_2d)
+    offset_choice.record(bundle, sol_choice)
 
     # [NEW] Sol gaze-quality tracker (missing-data rate over RECEIVED samples) + tester dashboard
     sol_quality = (SolQualityTracker(window_sec=cfg.get('sol_quality_window', 3.0))
@@ -370,7 +346,8 @@ def run_test(cfg, sol_context=None):
         tester_rect = resolve_tester_rect(cfg)
         if cfg.get('enable_webcam') or cfg.get('enable_sol'):
             dashboard = TesterDashboard(gf, sol_quality, dash_state, cfg, tester_rect=tester_rect,
-                                        session_dir=getattr(recorder, 'session_dir', None))
+                                        session_dir=getattr(recorder, 'session_dir', None),
+                                        calib_status=offset_choice.describe(sol_choice))
             dashboard.start()
             print(f"[Dashboard] Examiner dashboard started (rect: {tester_rect})" if tester_rect
                   else "[Dashboard] No separate Examiner Screen - collecting quality, no window.")
@@ -421,15 +398,16 @@ def run_test(cfg, sol_context=None):
     screen_record_frame_counter = 0
 
     # Staircase
-    stair = Staircase(**VA_STAIRCASE)
-    # Every trial as (cpd, passed, "normal" | "catch"), in order: what the result is built from.
+    stair = Staircase(**va_scoring.STAIRCASE)
+    # Every trial as (cpd, passed, "normal" | "catch"), in order: what the result is scored from.
     trial_log = []
 
     def save_va_result():
-        """Write va_result.json into the session folder (practice mode has none). Returns the
-        result, which is also what the result screen shows."""
-        result = build_va_result(trial_log, get_version("VA_center_opt"))
-        bundle.write_json(VA_RESULT_FILE, result)
+        """Score the run so far and write va_result.json into the session folder (practice mode
+        has none). Returns the result, which is also what the result screen shows."""
+        result = va_scoring.build_result(trial_log, cfg.get('va_threshold_rule'),
+                                         cfg.get('va_conversion'), get_version("VA_center_opt"))
+        bundle.write_json(va_scoring.RESULT_FILE, result)
         return result
 
     # --- Catch trials (negative-sample collection; OFF by default) ---
@@ -604,13 +582,7 @@ def run_test(cfg, sol_context=None):
                         break
             if latest_gaze:
                 sol_raw_data = latest_gaze
-                sol_gaze_method = cfg.get('sol_gaze_method', '3D')
-                can_process = False
-                if sol_gaze_method == '2D':
-                    can_process = sol_projector.is_homography_valid()
-                else:
-                    can_process = sol_projector.is_calibrated()
-                if can_process:
+                if sol_projector.is_homography_valid():
                     try:
                         if hasattr(latest_gaze, 'combined'):
                             raw_gaze_2d = None
@@ -618,42 +590,12 @@ def run_test(cfg, sol_context=None):
                                 g2d = latest_gaze.combined.gaze_2d
                                 raw_gaze_2d = (g2d.x, g2d.y)
                                 sol_raw = raw_gaze_2d
-                            if sol_gaze_method == '2D':
-                                if raw_gaze_2d:
-                                    screen_pt = sol_projector.project_gaze_2d_to_screen(raw_gaze_2d)
-                                    if screen_pt:
-                                        sol_mapped = screen_pt
-                                        if eval_source != "Webcam":
-                                            _display_gaze[0] = screen_pt
-                            else:
-                                if hasattr(latest_gaze, 'left_eye') and hasattr(latest_gaze, 'right_eye'):
-                                    left_o = latest_gaze.left_eye.gaze.origin
-                                    right_o = latest_gaze.right_eye.gaze.origin
-                                    gaze_origin_mm = np.array([
-                                        (left_o.x + right_o.x) / 2.0,
-                                        (left_o.y + right_o.y) / 2.0,
-                                        (left_o.z + right_o.z) / 2.0
-                                    ])
-                                    g3d = latest_gaze.combined.gaze_3d
-                                    gaze_point_mm = np.array([g3d.x, g3d.y, g3d.z])
-                                    gaze_direction_vec = gaze_point_mm - gaze_origin_mm
-                                    norm = np.linalg.norm(gaze_direction_vec)
-                                    if norm > 0:
-                                        gaze_direction_unit = gaze_direction_vec / norm
-                                        if sol_offset is not None:
-                                            gaze_direction_unit = apply_angular_offset(
-                                                gaze_direction_unit,
-                                                sol_offset['pitch_offset_rad'],
-                                                sol_offset['yaw_offset_rad']
-                                            )
-                                        gaze_origin_m = gaze_origin_mm / 1000.0
-                                        screen_pt_m = sol_projector.project_gaze_to_screen(gaze_origin_m, gaze_direction_unit)
-                                        if screen_pt_m is not None:
-                                            pix = sol_projector.physical_to_pixels(screen_pt_m, W, physical_width_m)
-                                            if pix:
-                                                sol_mapped = (int(pix[0]), int(pix[1]))
-                                                if eval_source != "Webcam":
-                                                    _display_gaze[0] = sol_mapped
+                            if raw_gaze_2d:
+                                screen_pt = sol_projector.project_gaze_2d_to_screen(raw_gaze_2d)
+                                if screen_pt:
+                                    sol_mapped = screen_pt
+                                    if eval_source != "Webcam":
+                                        _display_gaze[0] = screen_pt
                     except (AttributeError, Exception):
                         pass
 
@@ -914,7 +856,19 @@ def run_test(cfg, sol_context=None):
 
         start  = time.time()
         passed = False
-        hold_start = None
+        # The pass rule (ntuh/vavf/hold_tracker.py): only valid, fresh gaze counts toward the hold.
+        hold = HoldTracker(cfg['pass_dur'], cfg.get('hold_max_sample_age_s', 0.2),
+                           cfg.get('hold_blink_grace_s', 0.3))
+        sol_evidence = None      # the newest Sol sample as evidence: when received, usable, which side
+        trial_sol_samples = []   # (receive time, usable) of every Sol sample of this trial
+
+        def on_target_side(pt):
+            """The point is on the screen and in the half the target is shown in."""
+            if not pt:
+                return False
+            return 0 <= pt[0] < W and 0 <= pt[1] < H and (
+                (pt[0] >= W // 2) if side == 'right' else (pt[0] < W // 2))
+
         if sol_quality is not None:
             sol_quality.set_in_trial(True)  # count these samples toward the trial-only metric
         dash_state.update(trial_number=trial_number, cpd=cpd, side=side, phase='stimulus')
@@ -1030,6 +984,7 @@ def run_test(cfg, sol_context=None):
                             try:
                                 latest_gaze = sol_gaze_queue.get_nowait()
                                 got_new_gaze_data = True
+                                trial_sol_samples.append((time.time(), sol_sample_usable(latest_gaze)))
                                 if sol_quality is not None:
                                     sol_quality.add_sample(latest_gaze)  # count every received sample (trial)
                             except queue.Empty:
@@ -1041,20 +996,10 @@ def run_test(cfg, sol_context=None):
                         sol_debug_counters['frames_with_gaze_data'] += 1
 
                     if latest_gaze:
-                        sol_gaze_method = cfg.get('sol_gaze_method', '3D')
-                        is_ready = sol_projector.is_homography_valid() if sol_gaze_method == '2D' else sol_projector.is_calibrated()
-                        if not is_ready:
+                        if not sol_projector.is_homography_valid():
                             sol_debug_counters['not_calibrated'] += 1
 
-                    # Get gaze method from config
-                    sol_gaze_method = cfg.get('sol_gaze_method', '3D')
-
-                    # Check if we can process gaze (depends on method)
-                    can_process_gaze = False
-                    if sol_gaze_method == '2D':
-                        can_process_gaze = latest_gaze and sol_projector.is_homography_valid()
-                    else:  # 3D method
-                        can_process_gaze = latest_gaze and sol_projector.is_calibrated()
+                    can_process_gaze = latest_gaze and sol_projector.is_homography_valid()
 
                     if can_process_gaze:
                          try:
@@ -1063,73 +1008,25 @@ def run_test(cfg, sol_context=None):
                                  sol_debug_counters['gaze_data_structure_error'] += 1
                                  raise AttributeError("Missing left_eye, right_eye, or combined")
 
-                             # Extract raw SDK gaze_2d for both methods
+                             # Extract raw SDK gaze_2d
                              raw_gaze_2d = None
                              if hasattr(latest_gaze.combined, 'gaze_2d'):
                                  g2d = latest_gaze.combined.gaze_2d
                                  raw_gaze_2d = (g2d.x, g2d.y)
 
-                             if sol_gaze_method == '2D':
-                                 # 2D Gaze Mapping: Use gaze_2d and homography
-                                 if raw_gaze_2d:
-                                     screen_pt = sol_projector.project_gaze_2d_to_screen(raw_gaze_2d)
-                                     if screen_pt:
-                                         sol_gaze_pt = screen_pt
-                                         sol_debug_counters['valid_gaze'] += 1
+                             # 2D Gaze Mapping: Use gaze_2d and homography
+                             if raw_gaze_2d:
+                                 screen_pt = sol_projector.project_gaze_2d_to_screen(raw_gaze_2d)
+                                 if screen_pt:
+                                     sol_gaze_pt = screen_pt
+                                     sol_debug_counters['valid_gaze'] += 1
 
-                                         # Save for CSV recording
-                                         sol_mapped_gaze_pt_for_csv = sol_gaze_pt
-                                         sol_raw_gaze_pt_for_csv = raw_gaze_2d
-                                         sol_raw_gaze_data_for_csv = latest_gaze
-                                     else:
-                                         sol_debug_counters['projection_failed'] += 1
-                             else:
-                                 # 3D Gaze Mapping: Use gaze_3d and ray-plane intersection
-                                 left_o = latest_gaze.left_eye.gaze.origin
-                                 right_o = latest_gaze.right_eye.gaze.origin
-                                 gaze_origin_mm = np.array([
-                                     (left_o.x + right_o.x)/2.0,
-                                     (left_o.y + right_o.y)/2.0,
-                                     (left_o.z + right_o.z)/2.0
-                                 ])
-
-                                 # Get 3D Gaze Point
-                                 g3d = latest_gaze.combined.gaze_3d
-                                 gaze_point_mm = np.array([g3d.x, g3d.y, g3d.z])
-
-                                 # Compute Direction Vector
-                                 gaze_direction_vec = gaze_point_mm - gaze_origin_mm
-                                 norm = np.linalg.norm(gaze_direction_vec)
-
-                                 if norm > 0:
-                                     gaze_direction_unit = gaze_direction_vec / norm
-
-                                     # Apply Sol offset correction if available
-                                     if sol_offset is not None:
-                                         gaze_direction_unit = apply_angular_offset(
-                                             gaze_direction_unit,
-                                             sol_offset['pitch_offset_rad'],
-                                             sol_offset['yaw_offset_rad']
-                                         )
-
-                                     gaze_origin_m = gaze_origin_mm / 1000.0  # Convert to meters
-
-                                     # Projection logic (ArUco marker-based)
-                                     screen_pt_m = sol_projector.project_gaze_to_screen(gaze_origin_m, gaze_direction_unit)
-                                     if screen_pt_m is not None:
-                                          pix = sol_projector.physical_to_pixels(screen_pt_m, W, physical_width_m)
-                                          if pix:
-                                              sol_gaze_pt = (int(pix[0]), int(pix[1]))
-                                              sol_debug_counters['valid_gaze'] += 1
-
-                                              # Save for CSV recording
-                                              sol_mapped_gaze_pt_for_csv = sol_gaze_pt
-                                              sol_raw_gaze_pt_for_csv = raw_gaze_2d
-                                              sol_raw_gaze_data_for_csv = latest_gaze
-                                          else:
-                                              sol_debug_counters['projection_failed'] += 1
-                                     else:
-                                         sol_debug_counters['projection_failed'] += 1
+                                     # Save for CSV recording
+                                     sol_mapped_gaze_pt_for_csv = sol_gaze_pt
+                                     sol_raw_gaze_pt_for_csv = raw_gaze_2d
+                                     sol_raw_gaze_data_for_csv = latest_gaze
+                                 else:
+                                     sol_debug_counters['projection_failed'] += 1
                          except AttributeError as e:
                              sol_debug_counters['attribute_error'] += 1
                              # print(f"[DEBUG] AttributeError in gaze processing: {e}")
@@ -1142,42 +1039,41 @@ def run_test(cfg, sol_context=None):
                 if not got_new_gaze_data and sol_gaze_pt is not None:
                     sol_debug_counters['used_cached_gaze'] += 1
 
-            # --- Evaluation Logic ---
-            eval_pt = None
-            if cfg['eval_source'] == "Webcam": eval_pt = webcam_gaze_pt
-            else: eval_pt = sol_gaze_pt
+                # The newest Sol sample as evidence for the pass rule: usable, and mapped to the
+                # screen in THIS frame. A frame without a new sample keeps the previous evidence,
+                # which then ages out; the persisted sol_gaze_pt is never evidence.
+                if got_new_gaze_data:
+                    sol_evidence = GazeSample(
+                        time.time(),
+                        sol_sample_usable(latest_gaze) and sol_mapped_gaze_pt_for_csv is not None,
+                        on_target_side(sol_mapped_gaze_pt_for_csv))
 
-            # Validation Area Logic
-            valid_sample = False
-            in_correct_half = False
-            
-            if eval_pt:
-                gx, gy = eval_pt
-                # Check Bounds
-                if 0 <= gx < W and 0 <= gy < H:
-                    valid_sample = True
-                    # Check Correct Half
-                    if side == 'right': in_correct_half = (gx >= W // 2)
-                    else: in_correct_half = (gx < W // 2)
-                    
-                    # Draw Marker (only if within screen bounds)
-                    if cfg.get('show_gaze_marker', True) and 0 <= gx < W and 0 <= gy < H:
-                         pygame.draw.circle(win, to_rgb_tuple(cfg['gaze_marker_color']), (gx, gy), cfg['gaze_marker_radius'], cfg['gaze_marker_width'])
+            # --- Evaluation Logic ---
+            # eval_pt is what the marker shows (for Sol: the last mapped point, also an old one).
+            # The pass rule gets the evidence instead: the webcam gaze is read anew every frame,
+            # so a frame without one is "no gaze".
+            now = time.time()
+            if cfg['eval_source'] == "Webcam":
+                eval_pt = webcam_gaze_pt
+                evidence = GazeSample(now, eval_pt is not None, on_target_side(eval_pt))
+            else:
+                eval_pt = sol_gaze_pt
+                evidence = sol_evidence
+
+            # Draw Marker (only if within screen bounds)
+            if eval_pt and cfg.get('show_gaze_marker', True) and 0 <= eval_pt[0] < W and 0 <= eval_pt[1] < H:
+                pygame.draw.circle(win, to_rgb_tuple(cfg['gaze_marker_color']), eval_pt, cfg['gaze_marker_radius'], cfg['gaze_marker_width'])
 
             # Pass/Fail Logic
-            if valid_sample and in_correct_half:
-                if hold_start is None: hold_start = time.time()
-                if time.time() - hold_start >= cfg['pass_dur']:
-                    passed = True
-                    break
-            else:
-                hold_start = None
+            if hold.update(now, evidence):
+                passed = True
+                break
 
             # Render & Record
             # Status Bar
             msg_txt = f"{cpd:.2f} cpd  ({cs:.1f} cyc/screen)  t={t:.1f}s"
-            if hold_start:
-                msg_txt += f"  hold={time.time() - hold_start:.1f}/{cfg['pass_dur']:.1f}s"
+            if hold.in_progress:
+                msg_txt += f"  hold={hold.held_s:.1f}/{cfg['pass_dur']:.1f}s"
             txt = status_font.render(msg_txt, True, (255, 255, 255))
             win.blit(txt, (10, 10))
 
@@ -1246,7 +1142,7 @@ def run_test(cfg, sol_context=None):
             clock.tick(60)
             if dashboard is not None:
                 dashboard.pump()   # tester dashboard on the MAIN thread (stimulus phase)
-            if t > cfg['stim_dur'] and hold_start is None: break
+            if t > cfg['stim_dur'] and not hold.in_progress: break
           except Exception as frame_err:
             # [FIX] Log frame-level errors but continue
             import traceback
@@ -1272,6 +1168,9 @@ def run_test(cfg, sol_context=None):
             eval_source=cfg.get('eval_source', 'Webcam'),
             trial_type="catch" if is_catch else "normal"
         )
+        # What the pass rule saw in this trial (trial_quality.csv; trial_events.csv is unchanged).
+        recorder.log_trial_quality(trial_quality_row(
+            trial_number, trial_sol_samples, start, trial_end_ts, cfg['pass_dur'], hold.hold_start))
 
         # Pass/Fail Feedback
         # Seed display gaze with trial's last position to prevent flash of incorrect gaze
@@ -1355,7 +1254,7 @@ def run_test(cfg, sol_context=None):
 
         # Write to crash log file
         try:
-            with open("va_trial_crash_log.txt", "a") as f:
+            with open(APP_DIR / "va_trial_crash_log.txt", "a") as f:
                 f.write(f"\n{'='*60}\n")
                 f.write(f"Trial {trial_number} crash at {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
                 f.write(f"{'='*60}\n")
@@ -1368,7 +1267,7 @@ def run_test(cfg, sol_context=None):
         # Consume the slot even on error: a forced catch trial runs only because the staircase
         # is already done, so leaving it owed would loop here forever.
         catch.record(is_catch, False)
-        # Mirror what the staircase is told, at the level it is at, so the result follows its path.
+        # Mirror what the staircase is told, at the level it is at, so the score follows its path.
         trial_log.append((catch_cpd if is_catch else float(stair.freq), False,
                           "catch" if is_catch else "normal"))
         if not is_catch:
@@ -1415,24 +1314,36 @@ def run_test(cfg, sol_context=None):
         print("[Data Quality] " + ", ".join(
             f"{lbl} {('%.0f%%' % pct) if pct is not None else 'N/A'}" for lbl, pct, _k in summary_lines))
 
-    # Final Result: saved before the result screen (which can stay open for a long time), and the
-    # screen shows the saved values, so the two cannot differ.
+    # Final result: the threshold the subject actually reached, by the configured rule
+    # (ntuh/vavf/va_scoring.py), not the level the staircase would have shown next. Saved before
+    # the result screen, which can stay open for a long time.
     result = save_va_result()
-    final_cpd = result["legacy"]["next_level_cpd"]
-    va_score  = result["legacy"]["va_score"]
+    result_text = va_scoring.result_lines(result)
+    print("[VA Result] " + " | ".join(result_text))
 
-    # Result Screen
+    # Nothing is recorded on the result screen: finish the videos now, so they are playable even
+    # if the program is closed or killed there.
+    recorder.close()
+
+    # Result Screen: the threshold in large type, a decimal acuity only when a conversion is
+    # selected, then the rule and the provisional notice.
     result_font = pygame.font.SysFont(None, 80)
     info_font   = pygame.font.SysFont(None, 40)
 
     win.fill(to_rgb_tuple(cfg['bg_color']))
-    text1 = result_font.render(f"Final Spatial Freq: {final_cpd:.2f} cpd", True, (255, 255, 255))
-    text2 = result_font.render(f"Estimated VA Score: {va_score}", True, (0, 255, 255))
-    text3 = info_font.render("Press Q to Exit", True, (200, 200, 200))
-
-    win.blit(text1, ((W - text1.get_width()) // 2, H // 3 - 50))
-    win.blit(text2, ((W - text2.get_width()) // 2, H // 3 + 50))
-    win.blit(text3, ((W - text3.get_width()) // 2, H // 3 + 150))
+    y = H // 3 - 50
+    for line in result_text + ["Press Q to Exit"]:
+        if line == result_text[0]:
+            font, color = result_font, (255, 255, 255)
+        elif line.startswith("Decimal VA"):
+            font, color = result_font, (0, 255, 255)
+        elif line == va_scoring.PROVISIONAL_TEXT:
+            font, color = info_font, (255, 200, 0)
+        else:
+            font, color = info_font, (200, 200, 200)
+        surf = font.render(line, True, color)
+        win.blit(surf, ((W - surf.get_width()) // 2, y))
+        y += surf.get_height() + 30
     pygame.display.flip()
     
     while True:

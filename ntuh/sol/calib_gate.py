@@ -27,9 +27,10 @@ OK = "ok"                                           # profile loaded and applied
 BLOCKED_MISSING = "blocked_missing"                 # C3/C5 without a profile: must not start
 NOT_APPLIED_BY_CONDITION = "not_applied_by_condition"   # C1/C2/C4
 NO_CALIB_BY_OPERATOR = "no_calib_by_operator"       # C3/C5 run without it, by the operator's choice
+NOT_SELECTED = "not_selected"                       # VA/VF: no profile picked (ntuh/sol/offset_choice.py)
 
 _ICON = {OK: "green", NOT_APPLIED_BY_CONDITION: "grey", NO_CALIB_BY_OPERATOR: "grey",
-         BLOCKED_MISSING: "red"}
+         BLOCKED_MISSING: "red", NOT_SELECTED: "grey"}
 
 
 @dataclass(frozen=True)
@@ -119,6 +120,18 @@ def describe(gate, profile=None, profile_name=""):
                                f"{c} needs it - operator {gate.operator_code} continued without"),
     }[gate.status]
     return f"校正檔：未載入（{zh}）", f"OUR CALIB: NOT LOADED ({en})"
+
+
+def condition_mismatch(picked, general):
+    """Why the condition picked in the accuracy-test start dialog cannot be used, or None. It must
+    be the Condition of the General tab, which names the folder and the profile; the dialog shows
+    this as soon as another condition is picked."""
+    if picked == general:
+        return None
+    return (f"這裡選的是 {picked}，但 General 頁的條件是 {general}。"
+            f"請在 General 頁改條件，或在這裡選 {general}。\n"
+            f"{picked} is not the Condition on the General tab ({general}): "
+            f"change it there, or pick {general} here.")
 
 
 def blocked_message(gate, user_name, profile_path):

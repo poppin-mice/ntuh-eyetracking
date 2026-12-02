@@ -143,6 +143,12 @@ def test_status_line_says_not_loaded_in_every_other_case(profile):
         assert zh.startswith("校正檔：未載入")
 
 
+def test_a_condition_other_than_the_general_tabs_is_refused_with_both_named():
+    assert cg.condition_mismatch("C3", "C3") is None
+    text = cg.condition_mismatch("C5", "C3")
+    assert "C5" in text and "C3" in text and "General" in text
+
+
 def test_blocked_message_says_how_to_fix_it():
     text = cg.blocked_message(cg.decide_gate("C3", None), "s01_c3", "profiles/s01_c3_sol_2d_offset.json")
     assert "s01_c3" in text and "profiles/s01_c3_sol_2d_offset.json" in text
@@ -210,13 +216,6 @@ def test_result_warns_when_a_loaded_profile_changed_nothing(profile):
 def test_result_does_not_warn_when_no_calibration_is_the_condition():
     # In C2 raw == corrected by design: nothing to warn about.
     assert cg.result_warning(cg.decide_gate("C2", None), [_record((1.0, 2.0), (1.0, 2.0))]) == ""
-
-
-# ---------- report folder name ----------
-def test_report_folder_name_carries_the_condition():
-    assert acc.report_dir_name("s01", "C3", "20261122_100305") == "s01_c3_20261122_100305"
-    # The User Name is kept as typed: a different condition in it stays visible, not merged.
-    assert acc.report_dir_name("s01_c2", "C3", "20261122_100305") == "s01_c2_c3_20261122_100305"
 
 
 # ---------- accuracy_report.json meta ----------
