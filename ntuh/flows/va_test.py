@@ -38,22 +38,22 @@ from ntuh.vavf.hold_tracker import GazeSample, HoldTracker, trial_quality_row
 from ntuh.tracking.sol_session import run_sol_worker
 from ntuh.ui.tester_dashboard import TesterDashboard
 
-try:
-    from ntuh.sol.offset_calibration import load_sol_offset, apply_angular_offset
-    SOL_OFFSET_AVAILABLE = True
-except Exception:
-    SOL_OFFSET_AVAILABLE = False
-    load_sol_offset = apply_angular_offset = None
-
-try:
-    from ntuh.sol.offset_calibration_2d import get_sol_2d_offset_path, load_sol_2d_offset
-    SOL_2D_OFFSET_AVAILABLE = True
-except Exception:
-    SOL_2D_OFFSET_AVAILABLE = False
-    get_sol_2d_offset_path = load_sol_2d_offset = None
+from ntuh.sol import offset_choice
 
 
 def run_test(cfg, sol_context=None):
+    # Our Sol offset (REQ-0031): only the profile picked under "Sol offset for VA/VF", never one
+    # found by the User Name. Applied in 2D, the only gaze method (REQ-0034). Checked before the
+    # test window opens: a picked file that is gone stops the test without leaving a black
+    # window behind.
+    sol_choice = offset_choice.choose(cfg)
+    if sol_choice['load_error']:
+        messagebox.showerror("Error", f"Sol offset profile cannot be used:\n{sol_choice['path']}\n"
+                                      f"{sol_choice['load_error']}")
+        return
+    sol_2d_offset_model = sol_choice['model']
+    print(f"[Sol Offset] {offset_choice.describe(sol_choice)[1]}")
+
     # Use real pixel dimensions from OS (not DPI-scaled pygame.display.Info)
     W = cfg.get('screen_w', 1920)
     H = cfg.get('screen_h', 1080)
@@ -72,6 +72,7 @@ def run_test(cfg, sol_context=None):
     if cfg['enable_webcam']:
         profile_dir = Path(cfg['calib_dir'])
         if not profile_dir.exists():
+            pygame.quit()       # the test does not start: close its window
             messagebox.showerror("Error", "Calibration folder missing")
             return
         dcfg = DefaultConfig()
@@ -81,6 +82,7 @@ def run_test(cfg, sol_context=None):
         calib = SVRCalibration(model_save_path=str(profile_dir))
         gf = GazeFollower(config=dcfg, calibration=calib, camera=webcam)
         if not gf.calibration.has_calibrated:
+            pygame.quit()       # the test does not start: close its window
             messagebox.showerror("Error", "Calibration not found. Run calibration.py first.")
             return
         ensure_pygame_focus()
@@ -109,32 +111,6 @@ def run_test(cfg, sol_context=None):
     }
 
     # [NOTE] Gaze caching is now handled by persistent sol_gaze_pt variable (matches preview behavior)
-
-    # Load Sol offset calibration if available
-    sol_offset = None
-    sol_2d_offset_model = None
-    if cfg['enable_sol'] and SOL_OFFSET_AVAILABLE:
-        username = cfg.get('user_name', 'anonymous')
-        calib_dir = Path(cfg.get('calib_dir', 'calibration_profiles'))
-
-        # Load 3D angular offset (for 3D gaze method)
-        sol_offset = load_sol_offset(username, calib_dir)
-        if sol_offset:
-            print(f"[Sol Offset] Loaded 3D offset for user '{username}':")
-            print(f"             Pitch: {sol_offset['pitch_offset_deg']:.2f} deg ({sol_offset['pitch_offset_rad']:.4f} rad)")
-            print(f"             Yaw: {sol_offset['yaw_offset_deg']:.2f} deg ({sol_offset['yaw_offset_rad']:.4f} rad)")
-        else:
-            print(f"[Sol Offset] No 3D offset calibration found for user '{username}'.")
-
-        # Load 2D offset model (for 2D gaze method)
-        if SOL_2D_OFFSET_AVAILABLE:
-            sol_2d_offset_data = load_sol_2d_offset(username, calib_dir)
-            if sol_2d_offset_data and sol_2d_offset_data.get('model') and sol_2d_offset_data['model'].is_trained:
-                sol_2d_offset_model = sol_2d_offset_data['model']
-                print(f"[Sol 2D Offset] Loaded 2D offset model for user '{username}':")
-                print(f"             Points: {sol_2d_offset_data.get('num_calibration_points', '?')}, Trained: {sol_2d_offset_data.get('calibration_timestamp', '?')}")
-            else:
-                print(f"[Sol 2D Offset] No 2D offset calibration found for user '{username}'. Using raw gaze_2d.")
 
     # Aruco Assets
     aruco_markers_px = {}
@@ -353,13 +329,7 @@ def run_test(cfg, sol_context=None):
     # Which calibration profiles this test looked for, and what it found (with a copy of each).
     if cfg['enable_webcam']:
         bundle.profile("webcam", cfg['calib_dir'], loaded=True)    # without one the test did not start
-    if cfg['enable_sol'] and SOL_OFFSET_AVAILABLE:
-        method_2d = cfg.get('sol_gaze_method', '3D') == '2D'       # the Sol offset this test applies
-        bundle.profile("sol3d_offset", calib_dir / f"{username}_sol_offset.json", bool(sol_offset),
-                       applied=not method_2d)
-        if SOL_2D_OFFSET_AVAILABLE:
-            bundle.profile("sol2d_offset", get_sol_2d_offset_path(username, calib_dir, create=False),
-                           sol_2d_offset_model is not None, applied=method_2d)
+    offset_choice.record(bundle, sol_choice)
 
     # [NEW] Sol gaze-quality tracker (missing-data rate over RECEIVED samples) + tester dashboard
     sol_quality = (SolQualityTracker(window_sec=cfg.get('sol_quality_window', 3.0))
@@ -373,7 +343,8 @@ def run_test(cfg, sol_context=None):
         tester_rect = resolve_tester_rect(cfg)
         if cfg.get('enable_webcam') or cfg.get('enable_sol'):
             dashboard = TesterDashboard(gf, sol_quality, dash_state, cfg, tester_rect=tester_rect,
-                                        session_dir=getattr(recorder, 'session_dir', None))
+                                        session_dir=getattr(recorder, 'session_dir', None),
+                                        calib_status=offset_choice.describe(sol_choice))
             dashboard.start()
             print(f"[Dashboard] Examiner dashboard started (rect: {tester_rect})" if tester_rect
                   else "[Dashboard] No separate Examiner Screen - collecting quality, no window.")
@@ -608,13 +579,7 @@ def run_test(cfg, sol_context=None):
                         break
             if latest_gaze:
                 sol_raw_data = latest_gaze
-                sol_gaze_method = cfg.get('sol_gaze_method', '3D')
-                can_process = False
-                if sol_gaze_method == '2D':
-                    can_process = sol_projector.is_homography_valid()
-                else:
-                    can_process = sol_projector.is_calibrated()
-                if can_process:
+                if sol_projector.is_homography_valid():
                     try:
                         if hasattr(latest_gaze, 'combined'):
                             raw_gaze_2d = None
@@ -622,42 +587,12 @@ def run_test(cfg, sol_context=None):
                                 g2d = latest_gaze.combined.gaze_2d
                                 raw_gaze_2d = (g2d.x, g2d.y)
                                 sol_raw = raw_gaze_2d
-                            if sol_gaze_method == '2D':
-                                if raw_gaze_2d:
-                                    screen_pt = sol_projector.project_gaze_2d_to_screen(raw_gaze_2d)
-                                    if screen_pt:
-                                        sol_mapped = screen_pt
-                                        if eval_source != "Webcam":
-                                            _display_gaze[0] = screen_pt
-                            else:
-                                if hasattr(latest_gaze, 'left_eye') and hasattr(latest_gaze, 'right_eye'):
-                                    left_o = latest_gaze.left_eye.gaze.origin
-                                    right_o = latest_gaze.right_eye.gaze.origin
-                                    gaze_origin_mm = np.array([
-                                        (left_o.x + right_o.x) / 2.0,
-                                        (left_o.y + right_o.y) / 2.0,
-                                        (left_o.z + right_o.z) / 2.0
-                                    ])
-                                    g3d = latest_gaze.combined.gaze_3d
-                                    gaze_point_mm = np.array([g3d.x, g3d.y, g3d.z])
-                                    gaze_direction_vec = gaze_point_mm - gaze_origin_mm
-                                    norm = np.linalg.norm(gaze_direction_vec)
-                                    if norm > 0:
-                                        gaze_direction_unit = gaze_direction_vec / norm
-                                        if sol_offset is not None:
-                                            gaze_direction_unit = apply_angular_offset(
-                                                gaze_direction_unit,
-                                                sol_offset['pitch_offset_rad'],
-                                                sol_offset['yaw_offset_rad']
-                                            )
-                                        gaze_origin_m = gaze_origin_mm / 1000.0
-                                        screen_pt_m = sol_projector.project_gaze_to_screen(gaze_origin_m, gaze_direction_unit)
-                                        if screen_pt_m is not None:
-                                            pix = sol_projector.physical_to_pixels(screen_pt_m, W, physical_width_m)
-                                            if pix:
-                                                sol_mapped = (int(pix[0]), int(pix[1]))
-                                                if eval_source != "Webcam":
-                                                    _display_gaze[0] = sol_mapped
+                            if raw_gaze_2d:
+                                screen_pt = sol_projector.project_gaze_2d_to_screen(raw_gaze_2d)
+                                if screen_pt:
+                                    sol_mapped = screen_pt
+                                    if eval_source != "Webcam":
+                                        _display_gaze[0] = screen_pt
                     except (AttributeError, Exception):
                         pass
 
@@ -1058,20 +993,10 @@ def run_test(cfg, sol_context=None):
                         sol_debug_counters['frames_with_gaze_data'] += 1
 
                     if latest_gaze:
-                        sol_gaze_method = cfg.get('sol_gaze_method', '3D')
-                        is_ready = sol_projector.is_homography_valid() if sol_gaze_method == '2D' else sol_projector.is_calibrated()
-                        if not is_ready:
+                        if not sol_projector.is_homography_valid():
                             sol_debug_counters['not_calibrated'] += 1
 
-                    # Get gaze method from config
-                    sol_gaze_method = cfg.get('sol_gaze_method', '3D')
-
-                    # Check if we can process gaze (depends on method)
-                    can_process_gaze = False
-                    if sol_gaze_method == '2D':
-                        can_process_gaze = latest_gaze and sol_projector.is_homography_valid()
-                    else:  # 3D method
-                        can_process_gaze = latest_gaze and sol_projector.is_calibrated()
+                    can_process_gaze = latest_gaze and sol_projector.is_homography_valid()
 
                     if can_process_gaze:
                          try:
@@ -1080,73 +1005,25 @@ def run_test(cfg, sol_context=None):
                                  sol_debug_counters['gaze_data_structure_error'] += 1
                                  raise AttributeError("Missing left_eye, right_eye, or combined")
 
-                             # Extract raw SDK gaze_2d for both methods
+                             # Extract raw SDK gaze_2d
                              raw_gaze_2d = None
                              if hasattr(latest_gaze.combined, 'gaze_2d'):
                                  g2d = latest_gaze.combined.gaze_2d
                                  raw_gaze_2d = (g2d.x, g2d.y)
 
-                             if sol_gaze_method == '2D':
-                                 # 2D Gaze Mapping: Use gaze_2d and homography
-                                 if raw_gaze_2d:
-                                     screen_pt = sol_projector.project_gaze_2d_to_screen(raw_gaze_2d)
-                                     if screen_pt:
-                                         sol_gaze_pt = screen_pt
-                                         sol_debug_counters['valid_gaze'] += 1
+                             # 2D Gaze Mapping: Use gaze_2d and homography
+                             if raw_gaze_2d:
+                                 screen_pt = sol_projector.project_gaze_2d_to_screen(raw_gaze_2d)
+                                 if screen_pt:
+                                     sol_gaze_pt = screen_pt
+                                     sol_debug_counters['valid_gaze'] += 1
 
-                                         # Save for CSV recording
-                                         sol_mapped_gaze_pt_for_csv = sol_gaze_pt
-                                         sol_raw_gaze_pt_for_csv = raw_gaze_2d
-                                         sol_raw_gaze_data_for_csv = latest_gaze
-                                     else:
-                                         sol_debug_counters['projection_failed'] += 1
-                             else:
-                                 # 3D Gaze Mapping: Use gaze_3d and ray-plane intersection
-                                 left_o = latest_gaze.left_eye.gaze.origin
-                                 right_o = latest_gaze.right_eye.gaze.origin
-                                 gaze_origin_mm = np.array([
-                                     (left_o.x + right_o.x)/2.0,
-                                     (left_o.y + right_o.y)/2.0,
-                                     (left_o.z + right_o.z)/2.0
-                                 ])
-
-                                 # Get 3D Gaze Point
-                                 g3d = latest_gaze.combined.gaze_3d
-                                 gaze_point_mm = np.array([g3d.x, g3d.y, g3d.z])
-
-                                 # Compute Direction Vector
-                                 gaze_direction_vec = gaze_point_mm - gaze_origin_mm
-                                 norm = np.linalg.norm(gaze_direction_vec)
-
-                                 if norm > 0:
-                                     gaze_direction_unit = gaze_direction_vec / norm
-
-                                     # Apply Sol offset correction if available
-                                     if sol_offset is not None:
-                                         gaze_direction_unit = apply_angular_offset(
-                                             gaze_direction_unit,
-                                             sol_offset['pitch_offset_rad'],
-                                             sol_offset['yaw_offset_rad']
-                                         )
-
-                                     gaze_origin_m = gaze_origin_mm / 1000.0  # Convert to meters
-
-                                     # Projection logic (ArUco marker-based)
-                                     screen_pt_m = sol_projector.project_gaze_to_screen(gaze_origin_m, gaze_direction_unit)
-                                     if screen_pt_m is not None:
-                                          pix = sol_projector.physical_to_pixels(screen_pt_m, W, physical_width_m)
-                                          if pix:
-                                              sol_gaze_pt = (int(pix[0]), int(pix[1]))
-                                              sol_debug_counters['valid_gaze'] += 1
-
-                                              # Save for CSV recording
-                                              sol_mapped_gaze_pt_for_csv = sol_gaze_pt
-                                              sol_raw_gaze_pt_for_csv = raw_gaze_2d
-                                              sol_raw_gaze_data_for_csv = latest_gaze
-                                          else:
-                                              sol_debug_counters['projection_failed'] += 1
-                                     else:
-                                         sol_debug_counters['projection_failed'] += 1
+                                     # Save for CSV recording
+                                     sol_mapped_gaze_pt_for_csv = sol_gaze_pt
+                                     sol_raw_gaze_pt_for_csv = raw_gaze_2d
+                                     sol_raw_gaze_data_for_csv = latest_gaze
+                                 else:
+                                     sol_debug_counters['projection_failed'] += 1
                          except AttributeError as e:
                              sol_debug_counters['attribute_error'] += 1
                              # print(f"[DEBUG] AttributeError in gaze processing: {e}")
