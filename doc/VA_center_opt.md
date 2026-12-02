@@ -6,7 +6,9 @@ A **grating visual acuity (VA)** test with gaze-based responses. It supports Sol
 
 VA_center_opt measures **grating acuity**, not contrast sensitivity. Each trial shows a circular sinusoidal grating on a randomly chosen side of the screen (left or right). The other side shows a uniform disc in the average of the bright and dark colours (grey 128 in Paper Color Mode). The Bright/Dark colours (full white/black by default) set the nominal grating contrast and do not change during the test; the grating is drawn with a slight blur (5x5 Gaussian, sigma 1 px), which lowers the rendered contrast at high cpd (tracker REQ-0037). The staircase changes only the grating's **spatial frequency** (cycles per degree, cpd): it starts at 2 cpd, moves 2 cpd up after a pass and 2 cpd down after a fail, and stays within 2-20 cpd. A trial passes when the gaze of the Evaluation Source stays on the grating's half of the screen for the Pass Duration. Both sources (webcam + Sol glasses) can run together. Gaze data, screen video and webcam video are recorded throughout the test.
 
-> **Final score under review.** The cpd / VA value shown at the end of a test is provisional and not for clinical use until the scoring rule and the cpd→VA conversion are agreed with the clinicians (tracker REQ-0025, REQ-0026).
+> **The result is provisional (since 1.8.0).** The end of a test shows the **threshold in cpd** that the subject actually reached, by the selected *VA Threshold Rule*, with the notice "PROVISIONAL - not for clinical use". The rule and the cpd→VA conversion are not yet agreed with the clinicians (tracker REQ-0025, REQ-0026), so both are settings and every candidate value is saved in `va_result.json`. See [VA result](#va-result-since-180).
+>
+> **Versions before 1.8.0 reported a different number.** "Final Spatial Freq" was the level the staircase would have shown *next*: after a final PASS that is 2 cpd above anything the subject passed. "Estimated VA Score" was that value divided by 20. Do not compare an old score with a new one directly; `va_result.json` keeps the old value as `legacy`.
 
 ## What's new (2026-07-21)
 
@@ -17,7 +19,7 @@ VA_center_opt measures **grating acuity**, not contrast sensitivity. Each trial 
 - **Data-quality summary** on the tester screen at the end of a test: per-source **valid %** (100% = all data valid) for Sol (combined / left / right eye) and webcam (face / left / right eye), whole-test and trials-only. Also written to `sol_quality_metrics.json`.
 - **Real-time gaze quality** readout during the test (rolling missing-rate).
 - **Quality gate** (User & Tracker tab): optionally wait until the enabled trackers have stable valid data (≥ threshold, default 80%, over 3 s) before each trial; otherwise "WAITING FOR STABLE VALID DATA" is shown.
-- **Webcam preview guide**: green/red boxes on the face + each eye and a face-oval centering guide with OK / TOO CLOSE / TOO FAR hints; plus a **Verify Gaze** preview (5 targets + live gaze dot).
+- **Webcam preview guide**: green/red boxes on the face + each eye and a face-oval centering guide with OK / TOO CLOSE / TOO FAR hints; plus a **Verify Gaze** preview (5 targets + live gaze dot). Each Verify Gaze leaves a short record in `verify_gaze/<User Name>_<date>_<time>/` (since 1.14.0): when, which webcam profile (copied), and on how many frames the gaze was on the screen; see [session_bundle.md](session_bundle.md#verify-gaze).
 - **Steadier Sol gaze**: the scene→screen homography freezes while the head is still (no per-frame jitter) and self-recovers after a large head tilt. An intermittent native crash during Sol streaming was fixed.
 - **Screen recording downscaled to 1080p** on 2K/4K screens (avoids dropped frames); the replayer scales gaze overlays to match.
 - Eye labels are the **participant's actual left/right eye**.
@@ -36,11 +38,21 @@ VA_center_opt measures **grating acuity**, not contrast sensitivity. Each trial 
 
 | Setting | Description | Default |
 |---------|-------------|---------|
-| User Name | Participant **code** (e.g. `s01`), never a real name. It becomes part of the output folder name, and the Sol offset profile `<code>_sol_2d_offset.json` is looked up by this exact string | anonymous |
+| Subject Code | Participant **code** (e.g. `s01`, `K03`), never a real name. Checked as you type (since 1.13.0): the default format is 1–3 letters and 2–3 digits (`^[A-Za-z]{1,3}\d{2,3}$`, settings key `subject_code_regex`); a space or a non-ASCII letter is always refused. A test cannot start without a valid code. Not remembered between runs | (empty) |
+| Condition | `C1` … `C5` (the list of the accuracy test), or empty. Required for *Start Calibration* and the *Accuracy Test*; optional for VA/VF. Not remembered between runs | (empty) |
+| Run (第幾次) | Run number of the next VA/VF session, pre-selected: the sessions of the same subject, condition and test today + 1. It is the `sess<N>` of the folder name. Choosing another number is recorded (`repeat_index_manual` event) | computed |
+| Collection | Collection label (收測場次, e.g. `20261124_NH`), stored in `session_meta.json`. Kept for the rest of the day | (empty) |
+| User Name | **Read-only** since 1.13.0: made from Subject Code and Condition, `s01` + C3 → `s01_c3` (`s01` without a condition). It is part of the output folder names, and the accuracy test looks up the Sol offset profile `<User Name>_sol_2d_offset.json` by it (VA/VF do not, since 1.11.0: see *Sol offset for VA/VF*) | (empty) |
 | Operator Code | Code of the person running the test (e.g. `OT1`), never a real name. Remembered between runs and stored in each session's `session_meta.json` (since 1.7.0) | (empty) |
 | Trackers | Enable Webcam and/or Sol Glasses | Webcam: ON, Sol: ON |
 | Evaluation Source | Which tracker to use for VA scoring (Webcam or Sol) | Sol |
+| VA Threshold Rule | Which threshold the result screen reports (since 1.8.0): `last4_reversal_mean`, `highest_passed` or `legacy_next_level`. See [VA result](#va-result-since-180). The default is a placeholder until the rule is agreed | last4_reversal_mean |
+| VA Conversion | Whether a decimal acuity is shown next to the cpd threshold (since 1.8.0): `none`, `cpd_div_30` (30 cpd = 1.0) or `cpd_div_20_legacy` (the old table) | none |
 | Show Gaze Marker | Display gaze point on screen during test | ON |
+
+**Lock (since 1.13.0).** *Start Calibration* (Sol Calib tab) locks Subject Code and Condition until the accuracy test of that condition is **completed**; an aborted test keeps the lock, because it is run again. The red note next to the User Name says so. **Unlock** ends the lock early (for example the wrong subject was entered); it asks first and is recorded (`identity_unlocked` event). The lock is not kept when the program is closed.
+
+**Picking the condition twice.** The accuracy test's start dialog still asks for the condition, and it must be the Condition of the General tab; otherwise the dialog says so and does not start.
 
 **Negative Sample Collection Mode** (General tab, under the quality gate) — **off by default**,
 VA only. "Collect negative samples: *N*" asks the session for *N* negative ("non-target
@@ -85,11 +97,47 @@ The tabs scroll, so a larger font never pushes controls out of reach.
 | Setting | Description | Default |
 |---------|-------------|---------|
 | Stimulus Duration (s) | How long each grating is displayed | 5.0 |
-| Pass Duration (s) | Time gaze must be on target to count as "pass" | 2.0 |
+| Pass Duration (s) | Time of valid gaze on the target's side that counts as a "pass" (see [Pass rule](#pass-rule)) | 2.0 |
+| Max Gaze Age (s) | A gaze sample older than this does not count toward the Pass Duration (since 1.10.0). Default to be confirmed | 0.2 |
+| Blink Grace (s) | How long the hold survives without valid gaze: shorter gaps pause the timer, longer ones start the hold over (since 1.10.0). Default to be confirmed | 0.3 |
 | Blank Duration (s) | Duration of blank screen between stimulus and response | 1.0 |
 | Circle Radius (px) | Radius of the circular grating stimulus. With Sol enabled it is reduced automatically to keep clear of the ArUco markers and the screen edges | 400 |
 | Rotate Stimulus | Enable rotation of the grating | OFF |
 | Speed (deg/s) | Rotation speed | 60.0 |
+
+#### Pass rule
+
+A trial is a PASS when the gaze stays on the target's side of the screen for the Pass Duration.
+**Since 1.10.0 only valid, fresh gaze counts** (rule version 2). The rule is checked once per
+rendered frame against the newest gaze sample:
+
+| The newest sample | Effect on the hold |
+|-------------------|--------------------|
+| Valid, on the target's side, at most *Max Gaze Age* old | The time counts |
+| Valid and fresh, but on the other side or off the screen | The hold starts over at once |
+| Invalid, older than *Max Gaze Age*, or none | The timer pauses. Once *Blink Grace* has passed since the last sample that counted, the hold starts over |
+
+Both thresholds are measured from the sample, not from the frame: the time between two frames
+counts only as far as the last sample is not older than *Max Gaze Age*, and a sample that comes
+*Blink Grace* or more after the last one that counted begins a new hold. Keep both longer than one
+frame of the test (0.03 to 0.06 s).
+
+A Sol sample is valid when the glasses report the combined gaze valid, at least one eye is seen
+(not both eyes `NO_EYE`) and the sample could be mapped to the screen in that frame. The gaze marker
+still shows the last mapped point, also an old one; the marker is not what the rule uses.
+
+With the webcam as Evaluation Source the same rule applies, and a frame without a webcam gaze is
+"no gaze". **The webcam gives a gaze point in every frame, also while the eyes are closed**, so
+with the webcam the rule cannot tell closed eyes from looking at the target.
+
+A trial ends as FAIL when the Stimulus Duration is over and no hold is in progress.
+
+> **Versions before 1.10.0 passed trials this rule does not.** They took the last mapped gaze point
+> every frame, whether or not the sample was valid, and kept using it when no new sample arrived, so
+> a frozen point on the target's side counted as looking at the target. Results from before and
+> after 1.10.0 are therefore not directly comparable; `trial_quality.csv` says which rule a session
+> ran with. The defaults 0.2 s and 0.3 s are the suggestion of the 2026-09-18 audit and are still to
+> be confirmed (tracker REQ-0027).
 
 ### General Tab - Colors & Display
 
@@ -130,7 +178,7 @@ The tabs scroll, so a larger font never pushes controls out of reach.
 >
 > **Silent fallback (tracker REQ-0041).** If the selected folder holds no webcam profile (no `svr_x.xml`), *Start* switches the Calibration Folder to `anonymous_9pt` without a warning (only the console says so) and keeps that setting for later runs.
 >
-> **The same folder holds the Sol offset profiles.** Sol offset calibration saves `<code>_sol_2d_offset.json` into the current Calibration Folder, and the accuracy test and the VA test look it up there by the exact User Name. If the folder or the User Name changes between Sol calibration and the test (including the automatic switch above), the saved offset is not found. The **accuracy test** then refuses to start a C3/C5 condition (since 1.6.0, see *Sol Calib Tab*). The **VA/VF test** still runs on uncorrected Sol gaze without a warning on the test screens; only the console and the Sol Calib tab status ("Not calibrated") show it (tracker REQ-0031).
+> **The same folder holds the Sol offset profiles.** Sol offset calibration saves `<code>_sol_2d_offset.json` into the current Calibration Folder, and the accuracy test looks it up there by the exact User Name. If the folder or the User Name changes between Sol calibration and the test (including the automatic switch above), the saved offset is not found. The **accuracy test** then refuses to start a C3/C5 condition (since 1.6.0, see *Sol Calib Tab*). The **VA/VF test** no longer looks a profile up at all (since 1.11.0): it applies only the one picked under *Sol offset for VA/VF*.
 
 ### Sol Tab
 
@@ -140,7 +188,7 @@ The tabs scroll, so a larger font never pushes controls out of reach.
 | Markers (HxV) | ArUco marker grid layout | 8 x 5 |
 | Pattern Size (px) | Size of each ArUco marker on screen | 200 |
 | Dict | ArUco dictionary type | DICT_4X4_250 |
-| Gaze Method | 3D (ray-plane) or 2D (homography) | 2D |
+| Gaze Method | 2D (homography) only. The 3D method and its offset calibration were removed in 1.15.0 (tracker REQ-0034); a saved `3D` setting is read as 2D, with a console notice | 2D |
 | Pose Smooth / Gaze Smooth | Smoothing factors (0-1, higher = more smooth) | 1 / 1 |
 | Sol built-in calibration done | Tick it after the Sol built-in calibration (Chronus, lighthouse mode) was done for this subject; untick it for the next subject. The program cannot read this from the glasses, so the tick and its time are what every session records (since 1.9.0). Not remembered between runs | OFF |
 | Chronus participant code | The participant code used in the Chronus app. Remembered between runs and stored in every session (since 1.9.0) | (empty) |
@@ -188,7 +236,7 @@ Offset calibration for Sol glasses. Corrects systematic gaze offset when the Sol
 - The start dialog shows the status once a condition is picked: `校正檔：已載入（file, time, points）` in green, or `校正檔：未載入` in grey (the condition does not use it) or red (C3/C5 and no profile).
 - During the test the examiner view carries a banner with a status dot: green `OUR CALIB: LOADED <file> <n> pts <time>`, or grey `OUR CALIB: NOT LOADED (...)`. The bar at the bottom of the subject screen shows `Our calib: ON` / `OFF`, which is what a single-monitor setup has.
 - The result dialog repeats the status. It is a **warning** dialog when a C3/C5 test ran without our calibration, or when a profile was loaded but corrected and raw gaze are identical on every point.
-- The report folder name carries the condition: `accuracy_test/<User Name>_<condition>_<YYYYMMDD_HHMMSS>/`, for example `s01_c3_20261122_100305` (before 1.6.0: `<User Name>_<YYYYMMDD_HHMMSS>`). The condition is the one picked in the start dialog, in lower case. The User Name is used as typed, so a User Name that already ends in a condition gives `s01_c3_c3_...`. Existing folders are not renamed.
+- The report folder name carries the condition: `accuracy_test/<User Name>_<YYYYMMDD_HHMMSS>/`, for example `s01_c3_20261122_100305`, where the User Name is made of Subject Code and Condition (since 1.13.0; 1.6.0–1.12.x: `<User Name as typed>_<condition>_<YYYYMMDD_HHMMSS>`, which gave `s01_c3_c3_...` for a User Name typed with its condition; before 1.6.0: `<User Name>_<YYYYMMDD_HHMMSS>`). Existing folders are not renamed.
 - `accuracy_report.json` → `meta` keeps its ten keys (`user`, `timestamp`, `screen_w`, `screen_h`, `view_dist_cm`, `screen_width_cm`, `n_points`, `calib_model_loaded`, `offset_mode`, `aborted`) and gains five:
 
   | Key | Meaning |
@@ -198,6 +246,27 @@ Offset calibration for Sol glasses. Corrects systematic gaze offset when the Sol
   | `profile_path` | The profile file the User Name maps to, relative to the program folder when it is inside it. It was loaded only if `calib_model_loaded` is `true` |
   | `profile_calibration_timestamp` | Calibration time stored in the profile; `null` unless the profile was applied |
   | `gate` | `{status, message, condition, operator_code, time}`. `status` is `ok` (applied), `not_applied_by_condition` (C1/C2/C4) or `no_calib_by_operator` (C3/C5 run without it by the operator's choice; `operator_code` and `time` are set) |
+
+**Sol offset for VA/VF (since 1.11.0, tracker REQ-0031).** VA and VF **no longer apply our offset by
+User Name**: before 1.11.0 they applied `<User Name>_sol_2d_offset.json` (2D gaze) or
+`<User Name>_sol_offset.json` (3D gaze) whenever the file existed, and nothing in the output said so.
+Now nothing is applied unless the operator picks a profile in the group *Sol offset for VA/VF* on this tab:
+
+- **OFF** (the default, and after every program start): VA/VF use the Sol gaze without our offset.
+- **Select profile...**: pick a `*_sol_2d_offset.json` directly in the Calibration Folder. The group then
+  shows the file, the user name it was made under, the number of points and the calibration time. A
+  profile not made today asks for a confirm. The pick is not remembered when the program closes.
+- The profile is applied in 2D, the only gaze method (since 1.15.0; from 1.11.0 to 1.14.x a picked
+  profile was recorded but not applied when *Gaze Method* was 3D). No 3D angular offset is applied in
+  VA/VF any more.
+- During the test the examiner view (Examiner Screen) has a strip under its panels with a status dot:
+  green `OUR CALIB: APPLIED <file> user <name> <n> pts <time>`, or grey `OUR CALIB: NOT APPLIED (...)`.
+- The pick stays when the User Name changes. *Start* asks for a confirm when the picked profile was made
+  under another User Name (the previous subject's); *No* does not start.
+- A picked file that can no longer be read stops the test before it starts, with an error dialog.
+- The session records the choice: `session_meta.json` → `our_calibration.expected` (a profile was picked),
+  `gaze_method`, the profile entry with its sha256 and the copy `calib_profile_snapshot.json`, and the
+  event `profile_selected` in `events.csv` ([session_bundle.md](session_bundle.md)).
 
 **Calibration NOT saved.** When *Start Calibration* finishes but the profile file cannot be written (for example a read-only Calibration Folder), an error dialog **Calibration NOT saved / 校正未存檔** shows the path instead of *Calibration Complete*. The calibration is kept in memory, so an accuracy test run next under the same User Name still uses it (the status then reads `NOT SAVED (in memory)`); it is lost when the program closes.
 
@@ -226,7 +295,7 @@ Offset calibration for Sol glasses. Corrects systematic gaze offset when the Sol
 
 ## Output Data
 
-Experiment data is saved to `VA_output/` **next to `VA_center_opt.exe`**. Strictly, `VA_output/` is created in the folder the program was started from: double-clicking the `.exe` or `run_debug.bat` puts it next to the `.exe`, but a shortcut whose "Start in" folder is elsewhere does not (tracker REQ-0042).
+Experiment data is saved to `VA_output/` (VF: `VF_output/`) **next to `VA_center_opt.exe`**, also when the program is started from a shortcut or another folder (since 1.13.0; before, these two folders and the `va_crash_log.txt` / `vf_crash_log.txt` / `va_trial_crash_log.txt` files went to the folder the program was started from). Run from source, the program folder is the folder of `VA_center_opt.py`, or the folder in the environment variable `NTUH_APP_DIR`.
 
 ### Session Folder
 
@@ -234,7 +303,7 @@ Each session creates a timestamped folder:
 
 ```
 VA_output/
-  VA_{username}_sess1_{date}_{time}/
+  VA_{User Name}_sess{run}_{date}_{time}/     - run = Run (第幾次); always sess1 before 1.13.0
     webcam_gaze_data.csv        - Webcam gaze coordinates per frame
     sol_gaze_data.csv           - Sol gaze coordinates per frame
     webcam_video.mp4            - Webcam recording
@@ -247,11 +316,12 @@ VA_output/
     webcam_quality.csv          - Per-frame webcam face/eye validity
     screen_meta.json            - Capture vs recorded screen resolution
     trial_events.csv            - Per-trial start/end, CPD, side, result, trial_type (normal/catch)
+    trial_quality.csv           - Per-trial quality of the gaze the pass rule saw (since 1.10.0)
+    va_result.json              - The result: threshold by every rule, reversals, stop reason (since 1.8.0)
     session_meta.json           - Program version, settings, identity, start/end, status (since 1.7.0)
     events.csv                  - Operator and program events (since 1.7.0)
     console.log                 - What the program printed during the session (since 1.7.0)
     crash_log.txt               - Only after an exception (since 1.7.0)
-    va_result.json              - The final result as the result screen shows it (since 1.9.0)
     calib_profile_snapshot.json - Copy of the Sol offset profile the test applied, if one loaded (since 1.9.0)
     calib_profiles/             - Copies of the other calibration profiles it loaded (since 1.9.0)
     review_labels.json          - Created later by replayer (review labels)
@@ -267,18 +337,88 @@ A VF session folder holds `vf_result.json` instead of `va_result.json`.
 >
 > **Since 1.9.0** the record also says which calibration profiles the test looked for and whether each
 > was loaded (with a copy of every loaded profile), whether the Sol built-in calibration was confirmed,
-> and the final result (`va_result.json`, `vf_result.json`, and `result` in `accuracy_report.json` →
-> `meta`; its existing keys are unchanged).
+> and the final result of a VF or accuracy test (`vf_result.json`, and `result` in
+> `accuracy_report.json` → `meta`; its existing keys are unchanged). `va_result.json` is from 1.8.0.
 
 > The screen video may be downscaled (e.g. 4K → 1080p); `screen_meta.json` records the
 > original screen resolution so the replayer can align the gaze overlays.
+
+> **Videos (since 1.19.1).** The three videos are finished when the last trial ends, before the result
+> (VA) or summary (VF) screen appears, and also when the test is stopped with Q or ends with an error.
+> Finishing waits until every frame is written; with a backlog the console shows `[Recorder] Saving
+> videos: ... Do not close the program.` and then one line per video with the frames written and
+> dropped. Each video has one timestamp row per frame; the timestamp CSVs are written to disk about
+> once a second. A video left unplayable by a killed program can be recovered: see
+> [session_bundle.md](session_bundle.md#unfinished-videos).
 
 ### Results CSV
 
 Trial-by-trial VA results live in the session's `trial_events.csv` (CPD, side, pass/fail,
 timestamps and `trial_type`).
 
+`trial_quality.csv` (since 1.10.0) has one row for each row of `trial_events.csv`, with the same
+`trial_number`. `trial_events.csv` itself is unchanged.
+
+| Column | Meaning |
+|--------|---------|
+| `n_sol_samples` | Sol gaze samples received during the trial |
+| `valid_fraction_trial` | Fraction of them that were valid (combined gaze valid and not both eyes `NO_EYE`) |
+| `valid_fraction_final_window` | The same over the last Pass Duration of the trial: the stretch a PASS was decided on |
+| `hold_start_s` | Seconds into the trial at which the hold that passed began; empty for a FAIL |
+| `max_sample_age_ms` | The longest the trial went without a new Sol sample |
+| `n_gaps_gt_300ms` | Stretches longer than 0.3 s without a valid Sol sample |
+| `pass_rule_version` | `2`: the [pass rule](#pass-rule) above. Sessions without this file ran with the old rule |
+
+The two fractions are empty when no Sol sample arrived (Sol off).
+
+Recorded sessions can be run through the current rule to see which trials would change:
+`python tools/replay_va_hold.py <folder of VA session folders>`. It only reads the folders, and it
+is approximate for sessions recorded before 1.10.0 (the tool explains why).
+
 Gaze data is recorded continuously during all phases (stimulus, feedback, inter-trial).
+
+### VA result (since 1.8.0)
+
+The staircase stops after 4 reversals, after 4 FAILs in a row, or when the next level would be 20 cpd (the top of the range) and the run has had 3 passes in a row. A *reversal* is the level of a trial whose outcome differs from the previous trial's. Catch trials are not part of the staircase and never enter the result.
+
+The result screen shows, top to bottom:
+
+1. `Threshold: <x> cpd` by the selected rule, or `Not measurable (<= 2 cpd floor)`.
+2. `Rule: ...`, the rule that produced the value.
+3. `Decimal VA: <y> (<convention>)`, only when *VA Conversion* is not `none`.
+4. `PROVISIONAL - not for clinical use`.
+
+| VA Threshold Rule | Value reported |
+|-------------------|----------------|
+| `last4_reversal_mean` | Mean of the last 4 reversal levels |
+| `highest_passed` | Highest level with a PASS. Never a level the subject did not pass |
+| `legacy_next_level` | The level the staircase would show next: what versions before 1.8.0 reported |
+
+Special cases, the same for every rule:
+
+- **Fewer than 4 reversals** (the subject passed every level shown, or failed 4 times in a row above 2 cpd): the mean does not exist, so the highest level passed is reported and the rule line says so. When every level shown was passed, the value is a lower bound and is written `>= 18.00 cpd`.
+- **4 FAILs in a row ending at 2 cpd**: `Not measurable (<= 2 cpd floor)`. No number is shown. Earlier versions showed 0.1 here, which looked like a measured score.
+- **Stopped with Q**: no result screen; `va_result.json` is written with `staircase_finished: false`.
+
+`va_result.json` is written for every test except practice mode:
+
+| Field | Meaning |
+|-------|---------|
+| `provisional` | Always `true` until the rule and conversion are agreed |
+| `app_version` | VA_center_opt version that scored the run |
+| `threshold_rule`, `threshold_rule_used` | The rule selected, and the rule that gave the value (they differ when there were fewer than 4 reversals) |
+| `threshold_cpd` | The reported threshold; `null` when not measurable |
+| `measurable`, `not_measurable_reason` | `floor`, `not_finished` or `nothing_passed` when not measurable |
+| `floor`, `ceiling` | Ended on 4 FAILs at 2 cpd / passed every level shown (`threshold_cpd` is then a lower bound) |
+| `staircase_finished`, `stop_reason` | `four_reversals`, `max_streak`, `four_consecutive_fails`, or `null` when stopped with Q |
+| `rules` | `last4_reversal_mean_cpd`, `highest_passed_cpd`, `legacy_next_level_cpd`: all three, whichever is selected |
+| `reversals` | The reversal levels in order |
+| `trials` | Every trial: `trial`, `cpd`, `result` (PASS / FAIL), `trial_type` (normal / catch) |
+| `n_trials`, `n_normal_trials` | Counts with and without catch trials |
+| `conversion`, `decimal_va` | The conversion selected and its value (`null` for `none`) |
+| `conversions` | The threshold under both conventions: `cpd_div_30`, `cpd_div_20_legacy` |
+| `legacy` | `next_level_cpd` and `va_score`: what versions before 1.8.0 displayed, for comparison with scores already written down |
+| `staircase` | `start`, `step`, `minv`, `maxv` in cpd |
 
 ## Practice Mode
 
