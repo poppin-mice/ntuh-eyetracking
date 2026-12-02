@@ -19,6 +19,7 @@ Tasks are tracked in the private repo `poppin-mice/ntuh-eyetracking-qc` and on t
 
 - [ ] None
 - [ ] Changes files or columns in `VA_output/`, `VF_output/` or `accuracy_test/` -> described below, `doc/<app>.md` updated, QC scripts and model-repo loaders to be told
+- [ ] A new data-collection feature writes through `SessionBundle` and is listed in `doc/dev/COLLECTION_FLOWS.md`
 
 ## How verified
 
@@ -30,9 +31,12 @@ Tasks are tracked in the private repo `poppin-mice/ntuh-eyetracking-qc` and on t
 
 <paste console output / screenshots - NO participant faces or names>
 
-## Reviewer
+## Before merging (the author merges)
 
+- [ ] `pytest` check green on this PR
+- [ ] Tested as described under "How verified"
+- [ ] If this PR is built on another PR's branch, that PR is merged first
 - [ ] Scope matches the issue; PR is single-purpose
 - [ ] Codes only - no names or face images anywhere in the diff, commits or description
-- [ ] Squash-merge, delete the branch
+- [ ] Squash-merge (the branch is deleted automatically)
 - [ ] Tracker row updated with the PR link and the new status

@@ -17,12 +17,15 @@ Participants are referred to by **code only** everywhere.
 | VF | `VF_output/VF_<User Name>_sess<run>_<date>_<time>/` (always `sess1` before 1.13.0) | 1.7.0 |
 | Accuracy test | `accuracy_test/<User Name>_<date>_<time>/` | 1.7.0 |
 | Sol 2D offset calibration | `calibration_sessions/<User Name>_<date>_<time>/` | 1.9.0 |
+| Webcam calibration (calibration app) | `calibration_sessions/<user>_<pts>pt_<date>_<time>/` next to `calibration.exe` | calibration 1.4.0 |
+| Verify Gaze (Webcam) | `verify_gaze/<User Name>_<date>_<time>/` | 1.14.0 |
 
 Since 1.13.0 the User Name is made from the Subject Code and Condition fields (`s01` + C3 →
 `s01_c3`) and every folder is under the program folder, whatever folder the program was started from.
 The names are built in one place, `FOLDER_SCHEME` in `ntuh/common/identity.py`.
 Practice mode writes no folder and therefore no bundle. The Sol 3D offset calibration never wrote a
-folder; it was removed in 1.15.0 (tracker REQ-0034).
+folder; it was removed in 1.15.0 (tracker REQ-0034). Which flow writes which files:
+[dev/COLLECTION_FLOWS.md](dev/COLLECTION_FLOWS.md).
 
 ## Files the bundle adds
 
@@ -33,10 +36,11 @@ folder; it was removed in 1.15.0 (tracker REQ-0034).
 | `console.log` | always | What the program printed during the session, each line with the time |
 | `crash_log.txt` | only after an exception | Time, where it happened and the traceback |
 | `*_crash_log.txt` | only after an exception | Copies of the crash logs the app writes to the program folder (before 1.13.0: its working folder) |
-| `va_result.json`, `vf_result.json` | VA / VF, *1.9.0* | The final result, as the result screen shows it |
+| `va_result.json`, `vf_result.json` | VA (*1.8.0*) / VF (*1.9.0*) | The final result, as the result screen shows it |
 | `calib_profile_snapshot.json` | *1.9.0* | Byte copy of the Sol offset profile the test applied (only if one was loaded), or of the profile a calibration run saved |
 | `calib_profiles/<role>__<file>` | *1.9.0* | Byte copies of the other calibration profiles the test loaded |
 | `calib_points.csv` | calibration run, *1.9.0* | One row per calibration point: sample statistics and leave-one-out errors |
+| `webcam_calib_samples.csv`, `webcam_calib_points.csv`, `webcam_calib_features.npz`, `gazefollower.log` | webcam calibration run | See [Webcam calibration runs](#webcam-calibration-runs) |
 
 The files a session already had (`trial_events.csv`, the gaze CSVs, the videos, `accuracy_report.json`
 ...) keep their names and columns.
@@ -51,6 +55,8 @@ Required files per kind, as the check tool enforces them
 | `accuracy_test` | `session_meta.json`, `events.csv`, `console.log` | `accuracy_report.json`, `accuracy_data.csv` |
 | `sol2d_calibration` | `session_meta.json`, `events.csv`, `console.log`, `calib_points.csv` | |
 | `sol3d_calibration` (never written; 3D removed in 1.15.0) | `session_meta.json`, `events.csv`, `console.log` | |
+| `webcam_calibration` | `session_meta.json`, `events.csv`, `console.log`, `webcam_calib_samples.csv`, `webcam_calib_points.csv` | |
+| `verify_gaze` | `session_meta.json`, `events.csv`, `console.log` | |
 
 A `crashed` session also needs `crash_log.txt`.
 
@@ -61,10 +67,10 @@ A `crashed` session also needs `crash_log.txt`.
 | Field | Meaning |
 |-------|---------|
 | `session_id` | The folder name |
-| `session_kind` | `va`, `vf`, `accuracy_test`, `sol2d_calibration`, `sol3d_calibration` |
+| `session_kind` | `va`, `vf`, `accuracy_test`, `sol2d_calibration`, `sol3d_calibration`, `webcam_calibration`, `verify_gaze` |
 | `started_at`, `ended_at` | ISO-8601 local time with timezone and milliseconds. `ended_at` is `null` while running |
 | `status` | `running`, `completed`, `aborted` or `crashed` (see below) |
-| `abort_reason` | `operator_q`, `operator_esc`, `window_close`, `worker_failed`, `stimulus_image_missing`, `stimulus_image_unreadable`, `superseded_by_new_session`, `not_finished_by_flow` (the test returned without closing its record), or `exception:<type>: <message>` |
+| `abort_reason` | `operator_q`, `operator_esc`, `window_close`, `worker_failed`, `stimulus_image_missing`, `stimulus_image_unreadable`, `superseded_by_new_session`, `profile_not_calibrated` (Verify Gaze), `not_finished_by_flow` (the test returned without closing its record), or `exception:<type>: <message>` |
 | `software` | `app`, `app_version`, `app_versions` (all three apps), `build_id` (git short SHA), `commit_date`, `build_date`, `dirty` (built with uncommitted changes), `frozen` (exe or source), `python_version`, `sol_sdk_version`, `chronus_remote_api_version` (once Sol was connected) |
 | `site.laptop_id` | First 8 hex characters of sha256(computer name). The name itself is never stored |
 | `site.collection_label` | The **Collection** field (收測場次), `null` when empty. *1.13.0* |
@@ -176,15 +182,56 @@ older profile was still in place, these fields described that older file.
 scene-camera px in camera mode (`protocol_params.offset_mode`). A point skipped for lack of a
 homography has a row with empty model columns.
 
+## Webcam calibration runs
+
+*calibration 1.4.0.* Every run of the calibration program writes a folder of its own, also when it
+is cancelled with Q. `<user>_<pts>pt` (the profile VA and VF use) is still overwritten in place and
+copied to `VA_center_opt/calibration_profiles/`; the run folder is what keeps the history.
+
+- `session_meta.json`: `software.app` is `calibration`; `display` has the screen size, width in cm and
+  monitor index (the program has no viewing distance: `view_dist_cm` is `null`); `protocol_params` has
+  `n_points_planned`, `camera_id`, `target_size_px`, `target_image`, `frames_per_point`,
+  `prepare_time_s`, `eye_blink_threshold`; `config` is every setting of the window.
+- `calibration_result`: `saved`, `save_error`, `trained`, `attempts` (R = redo starts a new one),
+  `frames`, `points_recorded`, `mean_fit_err_px`, and `files`: every file of the profile folder with
+  its `sha256`, `bytes` and, when the model was saved, `snapshot` (the copy in
+  `calib_profiles/webcam__<file>`; a folder above 5 MB is hashed, not copied). The folder also holds
+  the Sol offset profiles of that User Name, so they are listed and copied too.
+- `webcam_calib_samples.csv`: one row per camera frame gazefollower looked at during the
+  calibration: `attempt, point_idx, target_x, target_y, pc_timestamp_ms, camera_timestamp_ns,
+  gaze_status, left_openness, right_openness, raw_gaze_x, raw_gaze_y, used`. `point_idx` -1 is the
+  centre target shown first, whose frames are not used. `target_*` are fractions of the screen width
+  and height. `raw_gaze_*` is the gaze model's own estimate before calibration, in the model's
+  unit: it is **not** a screen position (on one bench run x ran from -2.2 to 2.8 and y from -14.5
+  to -1.1), so compare it between frames of a point, not with the target. `used` = 1 for the frames
+  the model was trained on (45 per point, after the 1.5 s settling time, both eyes open).
+- `webcam_calib_points.csv`: per attempt and point: `target_x, target_y, n_frames, n_used`, mean and SD
+  of the used `raw_gaze` (`raw_mean_x/y`, `raw_sd_x/y`, in the model's unit), and `fit_err_px`: the mean distance between
+  the trained model's prediction and the target, in screen px, on its own training frames (so an
+  optimistic error). Only the last attempt was trained, so earlier attempts have none.
+- `webcam_calib_features.npz`: the training set as gazefollower used it (`features`, `labels`,
+  `point_idx`), to train the model again offline.
+- `gazefollower.log`: gazefollower's own log (INFO and above). Its lines are in `console.log` too.
+
+The old `logs/gazefollower_<time>.log` was always empty: `GazeFollower()` points gazefollower's
+shared logger at `%USERPROFILE%/GazeFollower/log/` and drops the file set before. The program now sets
+the log again after that, into the run folder.
+
+## Verify Gaze
+
+*1.14.0.* Every Verify Gaze (Webcam) writes a short record: start and end, `our_calibration` with the
+webcam profile it used (role `webcam`, copied to `calib_profiles/`), and `verify_result`: `frames`
+(drawn) and `frames_gaze_on_screen` (frames with the gaze dot on the screen). Verify Gaze computes no
+offset per target. `mapping.gaze_method` is `webcam`.
+
 ## Result files
 
 *1.9.0.*
 
-- **`va_result.json`** (`ntuh.va_result` v1): `staircase_finished`, `stop_reason` (`four_reversals`,
-  `max_streak`, `four_consecutive_fails`, or `null` when the operator stopped the test), `reversals`,
-  `n_trials`, `n_normal_trials`, `trials` (cpd, PASS / FAIL and normal / catch of every trial),
-  `staircase`, and `legacy.next_level_cpd` / `legacy.va_score`: the two values on the result screen
-  ("Final Spatial Freq" and "Estimated VA Score"). Also written when the test is stopped with Q.
+- **`va_result.json`** (`ntuh.va_result` v1, since 1.8.0): the threshold the subject reached, by the
+  selected rule, with every rule's value, the reversals and every trial. The fields are listed in
+  [VA_center_opt.md](VA_center_opt.md#va-result-since-180). Also written when the test is stopped
+  with Q. Since 1.9.0 it is written through the session record.
 - **`vf_result.json`** (`ntuh.vf_result` v1): `finished`, `n_points`, `n_pass`, `points`.
 - **`accuracy_report.json`**: `meta.result` holds what the result dialog shows: `n`, `raw_mean_deg`,
   `raw_mean_px`, `corr_mean_deg`, `corr_mean_px`, `prec_corr_deg`, `prec_corr_px`. The other keys of
@@ -216,6 +263,7 @@ detail_json`. `pc_timestamp_ms` is the PC clock in milliseconds since 1970, the 
 | `scene_stall` | Accuracy test: SPACE while the scene video was stalled | `scene_age_s` |
 | `collect_discard` | Accuracy test: a point was dropped because the scene stalled while collecting | `n_discarded` |
 | `collect_end`, `point_skipped` | *1.9.0*. Calibration run: a point was recorded, or skipped for lack of a homography | `n`, `n_valid` |
+| `profile_mirrored` | Webcam calibration run: the saved profile was copied to `VA_center_opt/calibration_profiles/` | `path`, `error` |
 | `calib_trained`, `calib_saved` | *1.9.0*. Calibration run: the model was trained; the profile was saved or not | `trained`, `n_points`, mean leave-one-out errors / `saved`, `path`, `error` |
 | `worker_crash`, `worker_respawn`, `worker_failed`, `worker_connected` | Accuracy test: the Sol child process crashed, was restarted, could not recover, (re)connected | `exit_code` |
 | `worker_message` | Accuracy test: a note from the Sol child process. Most are status notes (stream subscribed, first frame), not errors | `type`, `where`, `message` |
@@ -264,7 +312,31 @@ python tools/check_session_bundle.py <folder> [--json]
 `PASS` is about the record, not about the session: the status (`completed`, `aborted`, `crashed`) is
 printed next to it. The exit code is 1 when any folder is `FAIL` or `INCOMPLETE`.
 
-A video that the recorder was still writing when the session ended is reported as changed.
+A video that the recorder was still writing when the session ended is reported as changed. Since
+VA_center_opt 1.19.1 the session ends only after the recorder has finished every video, on every way
+a VA or VF test can end, so this points at an older version or at a file changed later.
+
+## Unfinished videos
+
+*1.19.1.* An mp4 is playable only after the recorder has finished it. If the program is killed while
+it records (Task Manager, power loss), the videos are left without their index and no player opens
+them, although every frame is in the file. Run, on a **copy** of the session folder:
+
+```
+python tools/recover_unfinished_videos.py <session folder> [--size webcam_video.mp4=1280x720]
+```
+
+It writes playable copies to `<session folder>_recovered/` (same file names) and never changes the
+session folder. For each video it prints the frames recovered and the rows of its timestamp CSV; a
+finished video is only counted, not copied, so the same command counts the frames of a good session.
+A killed session can have fewer rows than frames: the last rows were still in the program's memory
+when it died (about a second of them since 1.19.1, more before). The rows that are there belong to
+the first frames, in order (by position, not by `frame_index`); the frames after the last row have
+no timestamp.
+The frame size is not in an unfinished file: screen from `screen_meta.json`, Sol 1328x1200, webcam
+640x480. Give `--size` for a video recorded at another size; a wrong size gives a garbled video.
+Move the `_recovered` folder out of `VA_output/` / `VF_output/` once checked: it is not a session.
+The tool needs the repository and its Python environment; it is not in the release zip.
 
 ## Rescoring
 
@@ -277,7 +349,7 @@ python tools/rescore_session.py <session folder> [--out <folder>]
 
 | Kind | Reads | Computes |
 |------|-------|----------|
-| `va` | `trial_events.csv` | The content of `va_result.json` |
+| `va` | `trial_events.csv`, and the threshold rule and conversion in `session_meta.json` → `config` | The content of `va_result.json` |
 | `accuracy_test` | `accuracy_data.csv` | `summary` and `meta.result` of `accuracy_report.json` |
 
 - The session folder is only read. The output is
@@ -303,5 +375,6 @@ python tools/rescore_session.py <session folder> [--out <folder>]
   `meta.timestamp` is still the end time; the new `meta.started_at` is the start. An accuracy test
   aborted before the first point now leaves a folder (with `session_meta.json`, `events.csv` and
   `console.log`, but no report).
-- A folder written by 1.7.0 has no result file, so the check tool reports a completed VA or VF
-  session of that version as `FAIL` (missing `va_result.json` / `vf_result.json`).
+- A folder written by 1.7.0 has no result file, and a VF folder written by 1.8.0 has none either, so
+  the check tool reports such a completed VA or VF session as `FAIL` (missing `va_result.json` /
+  `vf_result.json`).

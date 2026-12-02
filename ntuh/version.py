@@ -176,6 +176,21 @@ VA_center_opt
            General tab. The accuracy-test folder is created when the test starts and named
            after the start time; accuracy_report.json meta gains started_at (the ten existing
            keys are unchanged). tools/check_session_bundle.py checks the folders.
+    1.8.0  THE VA RESULT CHANGES MEANING. Until now the result screen showed the level the
+           staircase would have shown NEXT ("Final Spatial Freq"), which after a final PASS is
+           2 cpd above anything the subject passed (two field runs reported a level that was
+           never passed), and an "Estimated VA Score" from an uncited cpd / 20 table. It now
+           shows a threshold the subject actually reached, in cpd, by a selectable rule (new
+           setting "VA Threshold Rule": last4_reversal_mean [default, placeholder until agreed
+           with the clinicians], highest_passed, legacy_next_level). A run without 4 reversals
+           reports the highest level passed; 4 FAILs in a row ending at 2 cpd show "Not
+           measurable (<= 2 cpd floor)" instead of 0.1. A decimal acuity is shown only when the
+           new setting "VA Conversion" asks for it (none [default], cpd_div_30,
+           cpd_div_20_legacy). Every result is marked "PROVISIONAL - not for clinical use".
+           New file va_result.json in each VA session folder: every rule's value, the
+           reversals, the trial sequence, the stop reason, both conversions and the old value
+           (legacy.next_level_cpd / legacy.va_score) for comparison with scores already
+           written down. The staircase itself is unchanged; trial_events.csv is unchanged.
     1.9.0  Session bundle v1, part 2 (doc/session_bundle.md). (1.8.0 is the VA threshold
            result.) session_meta.json now says which calibration profiles a test looked for,
            whether each was loaded, its sha256 and which profiles the folder held, and the
@@ -184,9 +199,29 @@ VA_center_opt
            participant code on the Sol tab, stored in every session. Every Sol 2D offset
            calibration run writes its own folder under calibration_sessions/ with the
            per-point statistics and leave-one-out errors (calib_points.csv), a copy of the
-           profile it saved, and whether the save worked. New result files va_result.json and
-           vf_result.json; accuracy_report.json meta gains "result". tools/rescore_session.py
-           scores a session again from its own files into a separate _derived folder.
+           profile it saved, and whether the save worked. New result file vf_result.json
+           (va_result.json is from 1.8.0); accuracy_report.json meta gains "result".
+           tools/rescore_session.py scores a session again from its own files into a separate
+           _derived folder.
+    1.10.0 The VA pass rule changed: only VALID, FRESH gaze counts toward the Pass Duration.
+           (1.6.0 - 1.9.0 are the profile guard, the session bundle and the VA threshold
+           result.) Until now a trial took the last mapped Sol gaze point every frame, whether
+           or not the sample behind it was valid, and kept it when no new sample arrived: a
+           frozen point on the target's side passed a trial with no eye detected. On
+           2026-09-18, 4 of 54 passes had under 50 % valid gaze in their last 2 s, one catch
+           trial 0 %. Now (ntuh/vavf/hold_tracker.py, rule version 2) a sample counts only
+           when the glasses report it valid, at least one eye is seen, it could be mapped to
+           the screen in that frame and it is at most 0.2 s old. Without such a sample the
+           timer pauses; after 0.3 s (longer than a blink) the hold starts over, and valid
+           gaze on the other side starts it over at once. The same rule applies when the
+           webcam is the evaluation source. PASS / FAIL can therefore differ from earlier
+           versions on the same gaze. The two thresholds are new settings (VA Stimulus: Max
+           Gaze Age, Blink Grace); their defaults are the audit's suggestion and still to be
+           confirmed. New file trial_quality.csv in each VA session folder: per trial the
+           number of Sol samples, the valid fraction of the trial and of its last Pass
+           Duration, when the passing hold began, the longest time without a sample, the
+           gaps over 0.3 s and the rule version (trial_events.csv is unchanged).
+           tools/replay_va_hold.py replays recorded sessions through the rule.
     1.11.0 VA and VF no longer apply our Sol offset by User Name (REQ-0031). New setting "Sol
            offset for VA/VF" on the Sol Calib tab: OFF (default) or a 2D profile picked from
            the Calibration Folder, shown with its user, points and time (a confirm when not
@@ -194,33 +229,8 @@ VA_center_opt
            the 2D gaze method only. The examiner view shows the
            status for the whole test; session_meta.json our_calibration.expected = a profile
            was picked, plus gaze_method; events.csv gains profile_selected.
-    1.13.0 Start screen (B-D09 part a): the free-text User Name is replaced by Subject Code
-           (format-checked: default 1-3 letters then 2-3 digits, settings key subject_code_regex;
-           spaces and non-ASCII letters always refused), Condition (C1-C5, the accuracy test's
-           list), Run (pre-selected: sessions of the same subject, condition and test today + 1;
-           another choice is logged) and Collection (kept for the day). The User Name is now
-           read-only, made from Subject Code and Condition (s01 + C3 -> s01_c3), so existing
-           profiles named s01_c3_... are still found. VA/VF folders carry the run number
-           (VA_s01_c3_sess2_...; was always sess1); the accuracy-test folder is
-           <User Name>_<date>_<time> (s01_c3_..., never s01_c3_c3_...). Start Calibration needs a
-           Condition and locks Subject Code and Condition until that condition's accuracy test is
-           completed (Unlock ends it early, logged); the accuracy test needs a Condition, and its
-           start dialog refuses a condition other than the General tab's. VA_output/, VF_output/
-           and the crash logs are written under the program folder, wherever the program is
-           started from (NTUH_APP_DIR overrides it for a run from source). Fix: the VF crash
-           dialog named va_crash_log.txt instead of vf_crash_log.txt. session_meta.json gains
-           site.collection_label, condition.repeat_index and condition.repeat_index_computed.
     1.15.0 The 3D Sol gaze method and its 3D offset calibration are removed (REQ-0034): 2D
            is the only method; a saved "3D" setting is read as 2D with a console notice.
-    1.16.0 Sol profiles (B-D09 part b, REQ-0041/REQ-0042): each Sol 2D calibration saves a new
-           file calibration_profiles/sol2d/<calib_session_id>.json, never overwritten, with
-           subject, condition, app version, build and the per-point record; the Calibration
-           Folder is for the webcam model only. The accuracy test uses the newest profile of
-           the same subject and condition made after the subject's previous test in another
-           condition, and asks when it is not from today. Legacy <name>_sol_2d_offset.json
-           files are read only (legacy_profile). A webcam folder without a model is no longer
-           replaced silently: the operator picks the default model, another folder or not
-           to start, and the choice is recorded.
 calibration
     1.0.0  Baseline: versioning introduced.
     1.0.1  Multi-screen selection, screen-width (cm) input, image size shown in
@@ -261,11 +271,6 @@ calibration
            follows at once.
     1.3.0  Everything the program prints is kept in logs/console_<time>.log next to the exe
            (session bundle v1, doc/session_bundle.md).
-    1.5.0  The profile folder name is cleaned by the same rule as VA_center_opt's
-           (identity.safe_code): whitespace -> '_', then only letters, digits, '.', '_', '-'.
-           Codes give the same folder as before; a name with other characters (e.g. '/') no
-           longer creates sub-folders. A blank name gives default_<n>pt (was _<n>pt). The
-           program folder comes from the shared resolver (NTUH_APP_DIR for a run from source).
 replayer
     1.0.0  Baseline: versioning introduced.
     1.1.0  A "Font" spinner in the menu-bar corner, applied live and remembered between runs
@@ -308,12 +313,17 @@ replayer
            from the auto result; nothing else in the review workflow changed. cpd in the
            trial list is shown to one decimal (the catch frequency is a derived value like
            29.333345...).
+    1.2.1  Fix: the replayer closed as soon as the mouse hovered a trial on the timeline. 1.2.0
+           gave every timeline trial a 7th field (trial_type) but the hover tooltip still
+           unpacked 6, so the first repaint raised inside paintEvent and PyQt6 ended the
+           process. The tooltip text now comes from a small Qt-free function that reads the
+           whole trial, and it tags a catch trial CATCH, like the trial list does.
 """
 
 APP_VERSIONS = {
-    "VA_center_opt": "1.16.0",
-    "calibration": "1.5.0",
-    "replayer": "1.2.0",
+    "VA_center_opt": "1.15.0",
+    "calibration": "1.3.0",
+    "replayer": "1.2.1",
 }
 
 

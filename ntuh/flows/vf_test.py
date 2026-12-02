@@ -809,6 +809,10 @@ def run_vf_test(cfg, sol_context=None):
             "finished": not quit_requested, "n_points": total, "n_pass": pass_count,
             "points": results})
 
+        # Nothing is recorded on the summary screen: finish the videos now (the finally below
+        # stays as the safety net; a second close does nothing).
+        recorder.close()
+
         # Show summary
         if results:
             win.fill(vf_bg)

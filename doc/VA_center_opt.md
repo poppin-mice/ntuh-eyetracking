@@ -6,7 +6,9 @@ A **grating visual acuity (VA)** test with gaze-based responses. It supports Sol
 
 VA_center_opt measures **grating acuity**, not contrast sensitivity. Each trial shows a circular sinusoidal grating on a randomly chosen side of the screen (left or right). The other side shows a uniform disc in the average of the bright and dark colours (grey 128 in Paper Color Mode). The Bright/Dark colours (full white/black by default) set the nominal grating contrast and do not change during the test; the grating is drawn with a slight blur (5x5 Gaussian, sigma 1 px), which lowers the rendered contrast at high cpd (tracker REQ-0037). The staircase changes only the grating's **spatial frequency** (cycles per degree, cpd): it starts at 2 cpd, moves 2 cpd up after a pass and 2 cpd down after a fail, and stays within 2-20 cpd. A trial passes when the gaze of the Evaluation Source stays on the grating's half of the screen for the Pass Duration. Both sources (webcam + Sol glasses) can run together. Gaze data, screen video and webcam video are recorded throughout the test.
 
-> **Final score under review.** The cpd / VA value shown at the end of a test is provisional and not for clinical use until the scoring rule and the cpd→VA conversion are agreed with the clinicians (tracker REQ-0025, REQ-0026).
+> **The result is provisional (since 1.8.0).** The end of a test shows the **threshold in cpd** that the subject actually reached, by the selected *VA Threshold Rule*, with the notice "PROVISIONAL - not for clinical use". The rule and the cpd→VA conversion are not yet agreed with the clinicians (tracker REQ-0025, REQ-0026), so both are settings and every candidate value is saved in `va_result.json`. See [VA result](#va-result-since-180).
+>
+> **Versions before 1.8.0 reported a different number.** "Final Spatial Freq" was the level the staircase would have shown *next*: after a final PASS that is 2 cpd above anything the subject passed. "Estimated VA Score" was that value divided by 20. Do not compare an old score with a new one directly; `va_result.json` keeps the old value as `legacy`.
 
 ## What's new (2026-07-21)
 
@@ -17,7 +19,7 @@ VA_center_opt measures **grating acuity**, not contrast sensitivity. Each trial 
 - **Data-quality summary** on the tester screen at the end of a test: per-source **valid %** (100% = all data valid) for Sol (combined / left / right eye) and webcam (face / left / right eye), whole-test and trials-only. Also written to `sol_quality_metrics.json`.
 - **Real-time gaze quality** readout during the test (rolling missing-rate).
 - **Quality gate** (User & Tracker tab): optionally wait until the enabled trackers have stable valid data (≥ threshold, default 80%, over 3 s) before each trial; otherwise "WAITING FOR STABLE VALID DATA" is shown.
-- **Webcam preview guide**: green/red boxes on the face + each eye and a face-oval centering guide with OK / TOO CLOSE / TOO FAR hints; plus a **Verify Gaze** preview (5 targets + live gaze dot).
+- **Webcam preview guide**: green/red boxes on the face + each eye and a face-oval centering guide with OK / TOO CLOSE / TOO FAR hints; plus a **Verify Gaze** preview (5 targets + live gaze dot). Each Verify Gaze leaves a short record in `verify_gaze/<User Name>_<date>_<time>/` (since 1.14.0): when, which webcam profile (copied), and on how many frames the gaze was on the screen; see [session_bundle.md](session_bundle.md#verify-gaze).
 - **Steadier Sol gaze**: the scene→screen homography freezes while the head is still (no per-frame jitter) and self-recovers after a large head tilt. An intermittent native crash during Sol streaming was fixed.
 - **Screen recording downscaled to 1080p** on 2K/4K screens (avoids dropped frames); the replayer scales gaze overlays to match.
 - Eye labels are the **participant's actual left/right eye**.
@@ -44,6 +46,8 @@ VA_center_opt measures **grating acuity**, not contrast sensitivity. Each trial 
 | Operator Code | Code of the person running the test (e.g. `OT1`), never a real name. Remembered between runs and stored in each session's `session_meta.json` (since 1.7.0) | (empty) |
 | Trackers | Enable Webcam and/or Sol Glasses | Webcam: ON, Sol: ON |
 | Evaluation Source | Which tracker to use for VA scoring (Webcam or Sol) | Sol |
+| VA Threshold Rule | Which threshold the result screen reports (since 1.8.0): `last4_reversal_mean`, `highest_passed` or `legacy_next_level`. See [VA result](#va-result-since-180). The default is a placeholder until the rule is agreed | last4_reversal_mean |
+| VA Conversion | Whether a decimal acuity is shown next to the cpd threshold (since 1.8.0): `none`, `cpd_div_30` (30 cpd = 1.0) or `cpd_div_20_legacy` (the old table) | none |
 | Show Gaze Marker | Display gaze point on screen during test | ON |
 
 **Lock (since 1.13.0).** *Start Calibration* (Sol Calib tab) locks Subject Code and Condition until the accuracy test of that condition is **completed**; an aborted test keeps the lock, because it is run again. The red note next to the User Name says so. **Unlock** ends the lock early (for example the wrong subject was entered); it asks first and is recorded (`identity_unlocked` event). The lock is not kept when the program is closed.
@@ -93,11 +97,47 @@ The tabs scroll, so a larger font never pushes controls out of reach.
 | Setting | Description | Default |
 |---------|-------------|---------|
 | Stimulus Duration (s) | How long each grating is displayed | 5.0 |
-| Pass Duration (s) | Time gaze must be on target to count as "pass" | 2.0 |
+| Pass Duration (s) | Time of valid gaze on the target's side that counts as a "pass" (see [Pass rule](#pass-rule)) | 2.0 |
+| Max Gaze Age (s) | A gaze sample older than this does not count toward the Pass Duration (since 1.10.0). Default to be confirmed | 0.2 |
+| Blink Grace (s) | How long the hold survives without valid gaze: shorter gaps pause the timer, longer ones start the hold over (since 1.10.0). Default to be confirmed | 0.3 |
 | Blank Duration (s) | Duration of blank screen between stimulus and response | 1.0 |
 | Circle Radius (px) | Radius of the circular grating stimulus. With Sol enabled it is reduced automatically to keep clear of the ArUco markers and the screen edges | 400 |
 | Rotate Stimulus | Enable rotation of the grating | OFF |
 | Speed (deg/s) | Rotation speed | 60.0 |
+
+#### Pass rule
+
+A trial is a PASS when the gaze stays on the target's side of the screen for the Pass Duration.
+**Since 1.10.0 only valid, fresh gaze counts** (rule version 2). The rule is checked once per
+rendered frame against the newest gaze sample:
+
+| The newest sample | Effect on the hold |
+|-------------------|--------------------|
+| Valid, on the target's side, at most *Max Gaze Age* old | The time counts |
+| Valid and fresh, but on the other side or off the screen | The hold starts over at once |
+| Invalid, older than *Max Gaze Age*, or none | The timer pauses. Once *Blink Grace* has passed since the last sample that counted, the hold starts over |
+
+Both thresholds are measured from the sample, not from the frame: the time between two frames
+counts only as far as the last sample is not older than *Max Gaze Age*, and a sample that comes
+*Blink Grace* or more after the last one that counted begins a new hold. Keep both longer than one
+frame of the test (0.03 to 0.06 s).
+
+A Sol sample is valid when the glasses report the combined gaze valid, at least one eye is seen
+(not both eyes `NO_EYE`) and the sample could be mapped to the screen in that frame. The gaze marker
+still shows the last mapped point, also an old one; the marker is not what the rule uses.
+
+With the webcam as Evaluation Source the same rule applies, and a frame without a webcam gaze is
+"no gaze". **The webcam gives a gaze point in every frame, also while the eyes are closed**, so
+with the webcam the rule cannot tell closed eyes from looking at the target.
+
+A trial ends as FAIL when the Stimulus Duration is over and no hold is in progress.
+
+> **Versions before 1.10.0 passed trials this rule does not.** They took the last mapped gaze point
+> every frame, whether or not the sample was valid, and kept using it when no new sample arrived, so
+> a frozen point on the target's side counted as looking at the target. Results from before and
+> after 1.10.0 are therefore not directly comparable; `trial_quality.csv` says which rule a session
+> ran with. The defaults 0.2 s and 0.3 s are the suggestion of the 2026-09-18 audit and are still to
+> be confirmed (tracker REQ-0027).
 
 ### General Tab - Colors & Display
 
@@ -282,11 +322,12 @@ VA_output/
     webcam_quality.csv          - Per-frame webcam face/eye validity
     screen_meta.json            - Capture vs recorded screen resolution
     trial_events.csv            - Per-trial start/end, CPD, side, result, trial_type (normal/catch)
+    trial_quality.csv           - Per-trial quality of the gaze the pass rule saw (since 1.10.0)
+    va_result.json              - The result: threshold by every rule, reversals, stop reason (since 1.8.0)
     session_meta.json           - Program version, settings, identity, start/end, status (since 1.7.0)
     events.csv                  - Operator and program events (since 1.7.0)
     console.log                 - What the program printed during the session (since 1.7.0)
     crash_log.txt               - Only after an exception (since 1.7.0)
-    va_result.json              - The final result as the result screen shows it (since 1.9.0)
     calib_profile_snapshot.json - Copy of the Sol offset profile the test applied, if one loaded (since 1.9.0)
     calib_profiles/             - Copies of the other calibration profiles it loaded (since 1.9.0)
     review_labels.json          - Created later by replayer (review labels)
@@ -302,18 +343,88 @@ A VF session folder holds `vf_result.json` instead of `va_result.json`.
 >
 > **Since 1.9.0** the record also says which calibration profiles the test looked for and whether each
 > was loaded (with a copy of every loaded profile), whether the Sol built-in calibration was confirmed,
-> and the final result (`va_result.json`, `vf_result.json`, and `result` in `accuracy_report.json` →
-> `meta`; its existing keys are unchanged).
+> and the final result of a VF or accuracy test (`vf_result.json`, and `result` in
+> `accuracy_report.json` → `meta`; its existing keys are unchanged). `va_result.json` is from 1.8.0.
 
 > The screen video may be downscaled (e.g. 4K → 1080p); `screen_meta.json` records the
 > original screen resolution so the replayer can align the gaze overlays.
+
+> **Videos (since 1.19.1).** The three videos are finished when the last trial ends, before the result
+> (VA) or summary (VF) screen appears, and also when the test is stopped with Q or ends with an error.
+> Finishing waits until every frame is written; with a backlog the console shows `[Recorder] Saving
+> videos: ... Do not close the program.` and then one line per video with the frames written and
+> dropped. Each video has one timestamp row per frame; the timestamp CSVs are written to disk about
+> once a second. A video left unplayable by a killed program can be recovered: see
+> [session_bundle.md](session_bundle.md#unfinished-videos).
 
 ### Results CSV
 
 Trial-by-trial VA results live in the session's `trial_events.csv` (CPD, side, pass/fail,
 timestamps and `trial_type`).
 
+`trial_quality.csv` (since 1.10.0) has one row for each row of `trial_events.csv`, with the same
+`trial_number`. `trial_events.csv` itself is unchanged.
+
+| Column | Meaning |
+|--------|---------|
+| `n_sol_samples` | Sol gaze samples received during the trial |
+| `valid_fraction_trial` | Fraction of them that were valid (combined gaze valid and not both eyes `NO_EYE`) |
+| `valid_fraction_final_window` | The same over the last Pass Duration of the trial: the stretch a PASS was decided on |
+| `hold_start_s` | Seconds into the trial at which the hold that passed began; empty for a FAIL |
+| `max_sample_age_ms` | The longest the trial went without a new Sol sample |
+| `n_gaps_gt_300ms` | Stretches longer than 0.3 s without a valid Sol sample |
+| `pass_rule_version` | `2`: the [pass rule](#pass-rule) above. Sessions without this file ran with the old rule |
+
+The two fractions are empty when no Sol sample arrived (Sol off).
+
+Recorded sessions can be run through the current rule to see which trials would change:
+`python tools/replay_va_hold.py <folder of VA session folders>`. It only reads the folders, and it
+is approximate for sessions recorded before 1.10.0 (the tool explains why).
+
 Gaze data is recorded continuously during all phases (stimulus, feedback, inter-trial).
+
+### VA result (since 1.8.0)
+
+The staircase stops after 4 reversals, after 4 FAILs in a row, or when the next level would be 20 cpd (the top of the range) and the run has had 3 passes in a row. A *reversal* is the level of a trial whose outcome differs from the previous trial's. Catch trials are not part of the staircase and never enter the result.
+
+The result screen shows, top to bottom:
+
+1. `Threshold: <x> cpd` by the selected rule, or `Not measurable (<= 2 cpd floor)`.
+2. `Rule: ...`, the rule that produced the value.
+3. `Decimal VA: <y> (<convention>)`, only when *VA Conversion* is not `none`.
+4. `PROVISIONAL - not for clinical use`.
+
+| VA Threshold Rule | Value reported |
+|-------------------|----------------|
+| `last4_reversal_mean` | Mean of the last 4 reversal levels |
+| `highest_passed` | Highest level with a PASS. Never a level the subject did not pass |
+| `legacy_next_level` | The level the staircase would show next: what versions before 1.8.0 reported |
+
+Special cases, the same for every rule:
+
+- **Fewer than 4 reversals** (the subject passed every level shown, or failed 4 times in a row above 2 cpd): the mean does not exist, so the highest level passed is reported and the rule line says so. When every level shown was passed, the value is a lower bound and is written `>= 18.00 cpd`.
+- **4 FAILs in a row ending at 2 cpd**: `Not measurable (<= 2 cpd floor)`. No number is shown. Earlier versions showed 0.1 here, which looked like a measured score.
+- **Stopped with Q**: no result screen; `va_result.json` is written with `staircase_finished: false`.
+
+`va_result.json` is written for every test except practice mode:
+
+| Field | Meaning |
+|-------|---------|
+| `provisional` | Always `true` until the rule and conversion are agreed |
+| `app_version` | VA_center_opt version that scored the run |
+| `threshold_rule`, `threshold_rule_used` | The rule selected, and the rule that gave the value (they differ when there were fewer than 4 reversals) |
+| `threshold_cpd` | The reported threshold; `null` when not measurable |
+| `measurable`, `not_measurable_reason` | `floor`, `not_finished` or `nothing_passed` when not measurable |
+| `floor`, `ceiling` | Ended on 4 FAILs at 2 cpd / passed every level shown (`threshold_cpd` is then a lower bound) |
+| `staircase_finished`, `stop_reason` | `four_reversals`, `max_streak`, `four_consecutive_fails`, or `null` when stopped with Q |
+| `rules` | `last4_reversal_mean_cpd`, `highest_passed_cpd`, `legacy_next_level_cpd`: all three, whichever is selected |
+| `reversals` | The reversal levels in order |
+| `trials` | Every trial: `trial`, `cpd`, `result` (PASS / FAIL), `trial_type` (normal / catch) |
+| `n_trials`, `n_normal_trials` | Counts with and without catch trials |
+| `conversion`, `decimal_va` | The conversion selected and its value (`null` for `none`) |
+| `conversions` | The threshold under both conventions: `cpd_div_30`, `cpd_div_20_legacy` |
+| `legacy` | `next_level_cpd` and `va_score`: what versions before 1.8.0 displayed, for comparison with scores already written down |
+| `staircase` | `start`, `step`, `minv`, `maxv` in cpd |
 
 ## Practice Mode
 

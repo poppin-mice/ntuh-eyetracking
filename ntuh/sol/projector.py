@@ -1,4 +1,4 @@
-"""Sol screen projection: ArUco screen-pose detection + 3D gaze-ray homography.
+"""Sol screen projection: ArUco screen-pose detection + 2D gaze homography.
 
 Pure geometry (cv2 + numpy); no Sol SDK dependency. Extracted verbatim from sol_tracker.py.
 """
@@ -740,7 +740,7 @@ class ScreenProjector3D:
 
     def set_pose(self, rvec, tvec, valid=True):
         """Set the screen pose (rvec/tvec) externally - drives a lightweight parent-side projector
-        from the isolated child's IPC pose updates (3D gaze mapping). Mirrors set_homography; all
+        from the isolated child's IPC pose updates. Mirrors set_homography; all
         real pose computation (solvePnP + EMA) stays in the child's _update_pose_internal."""
         with self.pose_lock:
             if valid and rvec is not None and tvec is not None:
