@@ -1321,6 +1321,10 @@ def run_test(cfg, sol_context=None):
     result_text = va_scoring.result_lines(result)
     print("[VA Result] " + " | ".join(result_text))
 
+    # Nothing is recorded on the result screen: finish the videos now, so they are playable even
+    # if the program is closed or killed there.
+    recorder.close()
+
     # Result Screen: the threshold in large type, a decimal acuity only when a conversion is
     # selected, then the rule and the provisional notice.
     result_font = pygame.font.SysFont(None, 80)

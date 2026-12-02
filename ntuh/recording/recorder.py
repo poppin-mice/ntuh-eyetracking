@@ -4,10 +4,25 @@ import os
 import time
 import datetime
 import numpy as np
-import pygame
 import threading
 import queue
 import copy
+import atexit
+
+# Recorders not closed yet. close_open_recorders() closes them: the app calls it when a test flow
+# ends by an exception, and atexit at interpreter exit, so a video is never left without its mp4
+# trailer (moov) by a normal exit. The workers stay daemon threads: a non-daemon worker of a
+# recorder nobody closes would keep the process alive forever.
+_open_recorders = set()
+
+
+def close_open_recorders():
+    for rec in list(_open_recorders):
+        rec.close()
+
+
+atexit.register(close_open_recorders)
+
 
 from ntuh.common.identity import session_folder_name
 from ntuh.vavf.hold_tracker import TRIAL_QUALITY_COLUMNS
@@ -25,7 +40,12 @@ class Recorder:
         """
         self.output_dir = output_dir
         self.screen_max_height = int(screen_max_height) if screen_max_height else 0
-        self._screen_drops = 0
+        self._closed = False
+        # Per video stream: frames written (= rows in its timestamp CSV), frames dropped on a full
+        # queue, and when its timestamp CSV was last flushed.
+        self._written = {"webcam": 0, "screen": 0, "sol": 0}
+        self._drops = {"webcam": 0, "screen": 0, "sol": 0}
+        self._last_flush = {"webcam": 0.0, "screen": 0.0, "sol": 0.0}
         if not os.path.exists(output_dir):
             os.makedirs(output_dir)
 
@@ -110,12 +130,22 @@ class Recorder:
         self.thread_sol.start()
         self.thread_webcam_csv.start()
         self.thread_sol_csv.start()
+        _open_recorders.add(self)
 
     def _init_timestamp_writer(self, filename):
         f = open(os.path.join(self.session_dir, filename), "w", newline="", encoding='utf-8')
         w = csv.writer(f)
         w.writerow(["frame_index", "timestamp"])
         return f, w
+
+    def _frame_written(self, stream, ts_file):
+        """Count one frame and its timestamp row; flush the timestamp CSV about once a second, so
+        a hard kill loses at most about a second of rows."""
+        self._written[stream] += 1
+        now = time.monotonic()
+        if now - self._last_flush[stream] >= 1.0:
+            ts_file.flush()
+            self._last_flush[stream] = now
 
     def log_trial_event(self, trial_number, cpd, side,
                         start_timestamp, end_timestamp,
@@ -181,6 +211,7 @@ class Recorder:
              try:
                  self.queue_webcam.put_nowait((frame.copy(), f_idx, timestamp))
              except queue.Full:
+                 self._drops["webcam"] += 1
                  print("Warning: Webcam Queue Full (Dropping Frame)")
 
         # 2. Screen Frame (Optimization: Only capture if needed)
@@ -188,16 +219,18 @@ class Recorder:
              try:
                  # [OPT] Fast buffer copy instead of array3d
                  w, h = screen_surface.get_size()
+                 import pygame   # only a screen frame needs it: the module imports without pygame (tests, CI)
                  buf = pygame.image.tostring(screen_surface, 'RGB')
                  self.queue_screen.put_nowait((buf, w, h, f_idx, timestamp))
              except queue.Full:
-                 self._screen_drops += 1   # summarized once at close() instead of per-frame spam
+                 self._drops["screen"] += 1   # summarized once at close() instead of per-frame spam
 
         # 3. Sol Frame
         if sol_frame is not None:
              try:
                  self.queue_sol.put_nowait((sol_frame.copy(), f_idx, timestamp))
              except queue.Full:
+                 self._drops["sol"] += 1
                  print("Warning: Sol Queue Full (Dropping Frame)")
 
         # 4. Webcam CSV Data (only when we have webcam gaze data)
@@ -257,6 +290,7 @@ class Recorder:
             frame_bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
             writer.write(frame_bgr)
             ts_writer.writerow([f_idx, ts])
+            self._frame_written("webcam", ts_file)
 
         if writer: writer.release()
         if ts_file: ts_file.close()
@@ -320,6 +354,7 @@ class Recorder:
             frame_bgr = cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2BGR)
             writer.write(frame_bgr)
             ts_writer.writerow([f_idx, ts])
+            self._frame_written("screen", ts_file)
 
         if writer: writer.release()
         if ts_file: ts_file.close()
@@ -350,6 +385,7 @@ class Recorder:
 
             writer.write(frame)
             ts_writer.writerow([f_idx, ts])
+            self._frame_written("sol", ts_file)
 
         if writer: writer.release()
         if ts_file: ts_file.close()
@@ -512,23 +548,33 @@ class Recorder:
                 print(f"Error writing Sol CSV: {e}")
 
     def close(self):
+        """Stop recording and return only when every worker has written its queue, released its
+        video writer (the mp4 trailer) and closed its timestamp CSV. Never gives up on a slow
+        encoder: it prints progress instead. A second call does nothing."""
+        if self._closed:
+            return
+        self._closed = True
+        _open_recorders.discard(self)
         print("Stopping Recorder...")
         self.running = False
-
-        # Wait for all threads to finish flushing their queues
-        timeout = 5.0 # Wait up to 5s per thread (parallel-ish)
 
         threads = [self.thread_webcam, self.thread_screen, self.thread_sol,
                    self.thread_webcam_csv, self.thread_sol_csv]
         names = ["Webcam", "Screen", "Sol", "Webcam CSV", "Sol CSV"]
+        queues = [self.queue_webcam, self.queue_screen, self.queue_sol,
+                  self.queue_webcam_csv, self.queue_sol_csv]
 
-        for t, name in zip(threads, names):
-            if t.is_alive():
-                print(f"Waiting for {name} Recorder to finish...")
-                t.join(timeout=timeout)
+        t0 = time.time()
+        for t, name, q in zip(threads, names, queues):
+            while t.is_alive():
+                t.join(timeout=5.0)
+                if t.is_alive():
+                    print(f"[Recorder] Saving videos: {name} still writing, {q.qsize()} frames "
+                          f"queued ({time.time() - t0:.0f} s). Do not close the program.")
 
-        if self._screen_drops:
-            print(f"[Recorder] Screen frames dropped (encoder backlog): {self._screen_drops}")
+        for stream in ("screen", "sol", "webcam"):
+            print(f"[Recorder] {stream}: {self._written[stream]} frames written "
+                  f"(= timestamp rows), {self._drops[stream]} dropped")
 
         if self.webcam_csv_file:
             try: self.webcam_csv_file.close()

@@ -324,6 +324,14 @@ A VF session folder holds `vf_result.json` instead of `va_result.json`.
 > The screen video may be downscaled (e.g. 4K → 1080p); `screen_meta.json` records the
 > original screen resolution so the replayer can align the gaze overlays.
 
+> **Videos (since 1.19.1).** The three videos are finished when the last trial ends, before the result
+> (VA) or summary (VF) screen appears, and also when the test is stopped with Q or ends with an error.
+> Finishing waits until every frame is written; with a backlog the console shows `[Recorder] Saving
+> videos: ... Do not close the program.` and then one line per video with the frames written and
+> dropped. Each video has one timestamp row per frame; the timestamp CSVs are written to disk about
+> once a second. A video left unplayable by a killed program can be recovered: see
+> [session_bundle.md](session_bundle.md#unfinished-videos).
+
 ### Results CSV
 
 Trial-by-trial VA results live in the session's `trial_events.csv` (CPD, side, pass/fail,
