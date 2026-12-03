@@ -260,3 +260,12 @@ def test_report_meta_records_a_test_run_without_calibration_by_choice():
     assert meta["profile_calibration_timestamp"] is None
     assert meta["gate"] == {"status": "no_calib_by_operator", "message": gate.message,
                             "condition": "C5", "operator_code": "OT1", "time": "2026-11-22T10:03:05"}
+
+
+def test_a_calibration_with_fewer_points_than_planned_is_a_warning(tmp_path):
+    path = tmp_path / "s01_c3.json"
+    kind, _, text = cg.calibration_done_dialog(True, 3, path, n_planned=5)
+    assert kind == "warning" and "3 of the 5 planned points" in text and "預定 5 點" in text
+    assert cg.calibration_done_dialog(True, 5, path, n_planned=5)[0] == "info"
+    kind, _, text = cg.calibration_done_dialog(True, 4, path, n_insufficient=1, n_planned=5)
+    assert kind == "warning" and "4 of the 5" in text and "1 point(s) had no stable second" in text
