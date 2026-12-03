@@ -229,7 +229,7 @@ Offset calibration for Sol glasses. Corrects systematic gaze offset when the Sol
 
 | Condition | Our calibration | What happens |
 |-----------|-----------------|--------------|
-| C1 practice, C2 no calibration, C4 Sol built-in | must **not** be applied | A profile that exists for the User Name is ignored (not deleted); the console says so. *Clear Offset* is no longer needed before these conditions. |
+| C1 practice, C2 no calibration, C4 Sol built-in | must **not** be applied | A profile found for the subject and condition is ignored (not deleted); the console says so. *Clear Offset* is no longer needed before these conditions. |
 | C3 our calibration, C5 both | **required** | With a profile: it is applied. Without one: the test does **not** start. |
 
 - **C3/C5 without a profile** shows an error dialog with the file that was looked for. *No* goes back, so the 5-point calibration can be run for this subject and condition. *Yes* continues **without** our calibration; it then asks for the operator code (a code, not a name) as confirmation, and the choice, the code and the time are written to the report.
