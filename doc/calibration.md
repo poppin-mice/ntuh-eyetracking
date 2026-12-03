@@ -16,7 +16,7 @@ The calibration program displays a series of targets on screen. The user looks a
 
 | Setting | Description | Default |
 |---------|-------------|---------|
-| User name | Participant **code** (e.g. `s01`), never a real name. It names the profile folder `<code>_<points>pt` | anonymous |
+| Participant code | Participant **code** (e.g. `s01`), never a real name. It names the profile folder `<code>_<points>pt`. *1.5.1:* Start refuses anything but a code of 1-3 letters and 2-3 digits (the VA start screen's default format) or `anonymous`; the field was called "User name" | anonymous |
 | Select Camera | Webcam device index | 0 |
 | Calibration points | Number of calibration targets: 5, 9, or 13 | 9 |
 | Calibration image | Optional custom target image (from `calibration_images/`) | (default dot) |

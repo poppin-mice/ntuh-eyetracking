@@ -61,7 +61,11 @@ class PlaybackEngine(QWidget):
 
     # -- Session loading (ported from Replayer.load_session) ----------------
 
-    def load_session(self, directory: str) -> bool:
+    def load_session(self, directory: str, progress=None) -> bool:
+        """Load a VA/VF session folder. A video whose recording never finished (no index) is
+        replaced by a repaired copy (ntuh/recording/video_recovery.py), made now if needed;
+        progress(video name, frames done, frames total) reports that. What was repaired, or could
+        not be, is in self.video_notes. The session folder is only read (except review_labels.json)."""
         # Release previous
         for c in self.controllers.values():
             c.release()
@@ -76,6 +80,7 @@ class PlaybackEngine(QWidget):
         self.master_clock = 0.0
         self.last_valid_sol_gaze = None
         self.last_sol_gaze_time = None
+        self.video_notes = []
 
         self.session_dir = directory
         print(f"Loading session from: {directory}")
@@ -92,23 +97,33 @@ class PlaybackEngine(QWidget):
         sol_csv    = os.path.join(directory, "sol_gaze_data.csv")
         trial_csv  = os.path.join(directory, "trial_events.csv")
 
-        if os.path.exists(sc_vid):
-            self.controllers['screen'] = VideoController("Screen", sc_vid, sc_ts)
-        if os.path.exists(wc_vid):
-            self.controllers['webcam'] = VideoController("Webcam", wc_vid, wc_ts)
-        if os.path.exists(so_vid):
-            self.controllers['sol'] = VideoController("Sol", so_vid, so_ts)
+        from ntuh.recording import video_recovery
+        for key, label, vid, ts in (("screen", "Screen", sc_vid, sc_ts), ("webcam", "Webcam", wc_vid, wc_ts),
+                                    ("sol", "Sol", so_vid, so_ts)):
+            try:
+                path, note = video_recovery.playable_video(directory, os.path.basename(vid),
+                                                           progress=progress)
+            except Exception as e:          # never let a broken video stop the session from opening
+                path, note = None, f"{os.path.basename(vid)}: could not be checked ({e}); not shown"
+            if note:
+                print(note)
+                self.video_notes.append(note)
+            if path:
+                self.controllers[key] = VideoController(label, path, ts)
 
         # Global start time
         start_times = []
         for c in self.controllers.values():
             if c.valid and len(c.timestamps) > 0:
                 start_times.append(c.timestamps[0])
-        if not start_times:
+        # No playable video: the timestamp CSVs still give the session's time span, so the gaze
+        # data and the trials can be reviewed without the pictures.
+        ts_span = self._timestamp_span((sc_ts, wc_ts, so_ts)) if not start_times else None
+        if not start_times and ts_span is None:
             print("Error: No valid timestamp data found.")
             return False
 
-        self.start_time = min(start_times)
+        self.start_time = min(start_times) if start_times else ts_span[0]
 
         # Normalize
         max_dur = 0.0
@@ -116,6 +131,9 @@ class PlaybackEngine(QWidget):
             c.normalize_timestamps(self.start_time)
             if c.valid and len(c.timestamps) > 0:
                 max_dur = max(max_dur, c.timestamps[-1])
+        if ts_span is not None:
+            max_dur = max(max_dur, ts_span[1] - self.start_time)
+            print("No playable video: showing the gaze data and trials only.")
         self.duration = max_dur
 
         # Gaze CSVs
@@ -180,6 +198,20 @@ class PlaybackEngine(QWidget):
         print(f"Session loaded. Duration: {self.duration:.2f}s")
         self.session_loaded.emit()
         return True
+
+    @staticmethod
+    def _timestamp_span(paths):
+        """(first, last) timestamp over the video timestamp CSVs that can be read, or None."""
+        lo, hi = None, None
+        for p in paths:
+            try:
+                ts = pd.read_csv(p)["timestamp"].dropna().to_numpy(dtype=float)
+            except Exception:
+                continue
+            if ts.size:
+                lo = ts.min() if lo is None else min(lo, ts.min())
+                hi = ts.max() if hi is None else max(hi, ts.max())
+        return (lo, hi) if lo is not None else None
 
     # -- Review labels (human-in-the-loop) ---------------------------------
 

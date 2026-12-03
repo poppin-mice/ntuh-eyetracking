@@ -45,8 +45,15 @@ def _rows(folder, name):
     return ar._read(folder / name) if (folder / name).is_file() else []
 
 
+def _float(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return np.nan
+
+
 def _num(rows, col):
-    return np.array([float(r[col]) if r.get(col, "") != "" else np.nan for r in rows], dtype=float)
+    return np.array([_float(r.get(col, "")) if r.get(col, "") != "" else np.nan for r in rows], dtype=float)
 
 
 def sample_valid(rows):
@@ -65,7 +72,7 @@ def load(folder):
     try:
         s = ar.load(folder)
         s["load_error"] = None
-    except (OSError, KeyError, ValueError) as e:
+    except Exception as e:      # a damaged file must not end the replayer (it opens the rest)
         s = {"gaze": [], "homs": {}, "model": None, "ends": [], "points": _rows(folder, "points.csv"),
              "legacy": [], "load_error": f"{type(e).__name__}: {e}"}
     events = []
@@ -78,6 +85,7 @@ def load(folder):
             events.append(e)
     g = s["gaze"]
     t_ms = _num(g, "pc_timestamp_ms")
+    events = [e for e in events if np.isfinite(_float(e.get("pc_timestamp_ms")))]
     starts = [float(e["pc_timestamp_ms"]) for e in events if e["event"] == "session_start"]
     t0 = starts[0] if starts else (float(np.nanmin(t_ms)) if len(t_ms) else
                                    min((float(e["pc_timestamp_ms"]) for e in events), default=0.0))
@@ -205,6 +213,29 @@ def cal_window(s, p):
             and t0 <= float(r["pc_timestamp_ms"]) <= t1]
 
 
+def dwell_estimate_of(win, p):
+    """The stable_dwell_median estimate of a calibration point, again from sol_gaze_data.csv: the
+    per-axis median raw gaze_2d of the valid samples (gaze_2d valid, both eyes NORMAL, mapped to the
+    screen) of its window, window_start_sdk_ms - window_end_sdk_ms, each SDK sample once (as
+    stability.Dwell saw them; every sample inside the window was usable). None without a window."""
+    try:
+        lo, hi = float(p["window_start_sdk_ms"]), float(p["window_end_sdk_ms"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    pts, last = [], None
+    for r, v in zip(win, sample_valid(win)):
+        t = _float(r.get("sdk_timestamp_ms"))
+        if not (lo <= t <= hi) or (last is not None and t <= last):
+            continue
+        last = t
+        if v and r.get("raw_screen_x", "") != "":
+            pts.append((_float(r["raw_gaze_x"]), _float(r["raw_gaze_y"])))
+    if not pts:
+        return None
+    med = np.median(np.array(pts, dtype=float), axis=0)
+    return float(med[0]), float(med[1])
+
+
 def _cal_table(s):
     from ntuh.sol import stability
     from ntuh.sol.accuracy_test import _apply_homography
@@ -223,18 +254,22 @@ def _cal_table(s):
         win = cal_window(s, p)
         logged_est = ar._xy(p, "est") if p.get("est_x", "") != "" else None
         est, missing = logged_est, logged_est is None
+        recomputable = (stability.STEADIEST, stability.STABLE_DWELL)
         if p.get("estimator") == stability.STEADIEST:
             sdk = [(float(r["sdk_timestamp_ms"]), float(r["raw_gaze_x"]), float(r["raw_gaze_y"]), v)
                    for r, v in zip(win, sample_valid(win))]
             e = stability.point_estimate(stability.STEADIEST, [], sdk)
             est = None if e is None else (e["est_x"], e["est_y"])
             missing = est is None
+        elif p.get("estimator") == stability.STABLE_DWELL:
+            est = dwell_estimate_of(win, p)     # auto-advance (the default since 1.18.0)
+            missing = est is None
         else:
             missing = True                      # legacy 30-frame mean: render samples are not logged
         h_id = ends.get(k, {}).get("h_id", win[-1]["h_id"] if win else None)
         H = s["homs"].get(int(h_id)) if h_id not in (None, "") else None
         used = (None if est is None else est if mode != "screen" else _apply_homography(H, est))
-        pairs = [(logged_est, est if p.get("estimator") == stability.STEADIEST else None),
+        pairs = [(logged_est, est if p.get("estimator") in recomputable else None),
                  (ar._xy(p, "used"), used)]
         out.append(_table_row(k, p["name"], len(win), pairs, p.get("collect_start_ms"), s,
                               missing or used is None))
@@ -410,7 +445,8 @@ def offset_field(s, w, h, nx=16, ny=9):
 # ---------- batch QC export ----------
 QC_FILE = "qc_summary.csv"
 QC_COLUMNS = ["session_id", "session_kind", "subject", "condition", "our_calib_expected",
-              "our_calib_loaded", "gate", "n_points", "aborted", "h_state_mix", "validity_pct", "drift"]
+              "our_calib_loaded", "gate", "n_points", "aborted", "h_state_mix", "validity_pct", "drift",
+              "error"]
 H_STATES = ("LIVE", "CACHED", "STALE", "WAITING")
 
 
@@ -435,7 +471,8 @@ def qc_row(s):
             "our_calib_loaded": _blank(oc.get("loaded")) if s["kind"] == "acc" else "",
             "gate": gate_status(s) or "", "n_points": n_points,
             "aborted": int(m.get("status") != "completed"), "h_state_mix": mix,
-            "validity_pct": round(float(s["valid"].mean()) * 100.0, 1) if n else "", "drift": ""}
+            "validity_pct": round(float(s["valid"].mean()) * 100.0, 1) if n else "", "drift": "",
+            "error": s.get("load_error") or ""}
 
 
 def find_sessions(root):
@@ -455,8 +492,12 @@ def export_all(root, out_dir, render=None):
     out.mkdir(parents=True, exist_ok=True)
     rows, pngs = [], []
     for f in sessions:
-        s = load(f)
-        rows.append(qc_row(s))
+        try:                                    # one damaged session must not stop the export
+            s = load(f)
+            rows.append(qc_row(s))
+        except Exception as e:
+            rows.append({"session_id": f.name, "error": f"{type(e).__name__}: {e}"})
+            continue
         if render is not None:
             name = rows[-1]["session_id"]
             png = out / f"{name}.png"

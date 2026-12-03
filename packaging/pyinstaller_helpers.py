@@ -25,6 +25,20 @@ Usage in spec files:
 import os
 import sys
 
+# The default webcam model shipped with VA_center_opt and calibration: exactly these files of
+# calibration_profiles/anonymous_9pt (git-ignored, so it comes from the build machine). Anything
+# else in that folder or in calibration_profiles/ (developers' and test subjects' profiles) never
+# ships: VA/VF copy every file of the webcam model folder they use into each session folder.
+DEFAULT_WEBCAM_MODEL_DIR = os.path.join("calibration_profiles", "anonymous_9pt")
+DEFAULT_WEBCAM_MODEL_FILES = ("svr_x.xml", "svr_y.xml", "valid_feat_idx.npy")
+
+
+def default_webcam_model_datas(root):
+    """PyInstaller datas entries for the default webcam model (the files that exist)."""
+    src = os.path.join(root, DEFAULT_WEBCAM_MODEL_DIR)
+    return [(os.path.join(src, f), DEFAULT_WEBCAM_MODEL_DIR)
+            for f in DEFAULT_WEBCAM_MODEL_FILES if os.path.isfile(os.path.join(src, f))]
+
 
 def patch_dll_discovery():
     """

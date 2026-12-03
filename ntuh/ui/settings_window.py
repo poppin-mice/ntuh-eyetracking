@@ -1509,6 +1509,8 @@ Controls: SPACE = Record point (space), R = Redo, S = Skip (auto), Q = Cancel"""
         # Auto-advance (default): a point starts when the homography is good and ends by
         # stability.Dwell; "space": SPACE starts it and it collects collect_s (the two lines above).
         auto = self.calib_point_advance_var.get() != "space"
+        # Auto-advance: the previous point's stable gaze and its target (stability.moved_from).
+        prev_point_gaze, prev_point_target = None, None
         dwell_cfg = {"threshold_deg": self.safe_get_float(self.point_threshold_deg_var, stability.THRESHOLD_DEG),
                      "stable_s": self.safe_get_float(self.point_stable_s_var, stability.STABLE_S),
                      "max_dwell_s": self.safe_get_float(self.point_max_dwell_s_var, stability.MAX_DWELL_S)}
@@ -1631,6 +1633,9 @@ Controls: SPACE = Record point (space), R = Redo, S = Skip (auto), Q = Cancel"""
                     collected_gaze_samples, collected_gaze_valid, collected_sdk, point_note = [], [], [], ""
                     collection_start_time = time.time()
                     dwell = stability.Dwell(to_deg=lambda px: px_to_deg(px, view_dist_cm, screen_w, screen_width_cm),
+                                            accept=stability.moved_from(
+                                                prev_point_gaze, prev_point_target,
+                                                calibrator.get_current_target_screen_position()),
                                             **dwell_cfg)
                     bundle.event("collect_start", target_idx=len(shown_points),
                                  target_name=calibrator.get_current_position_name(),
@@ -1714,8 +1719,11 @@ Controls: SPACE = Record point (space), R = Redo, S = Skip (auto), Q = Cancel"""
                     bundle.event(_key or ("point_auto_advance" if dwell.state == stability.ADVANCE
                                           else "point_insufficient"),
                                  target_idx=len(shown_points), target_name=calibrator.get_current_position_name(),
-                                 spread_deg=dwell.spread_deg, **dwell.columns())
+                                 spread_deg=dwell.spread_deg, not_moved=dwell.n_not_moved, **dwell.columns())
                     est = None if _key else stability.dwell_estimate(dwell)
+                    if est is not None and dwell.window is not None:
+                        prev_point_gaze = (dwell.window["x"], dwell.window["y"])
+                        prev_point_target = calibrator.get_current_target_screen_position()
                     if est is None and not retry_pressed:   # a calib_points.csv row without a model point
                         point_target = calibrator.get_current_target_screen_position() or ("", "")
                         shown_points.append({"name": calibrator.get_current_position_name(),
@@ -2074,7 +2082,8 @@ Controls: SPACE = Record point (space), R = Redo, S = Skip (auto), Q = Cancel"""
                     kind, title, text = calib_gate.calibration_done_dialog(
                         saved, n_pts, new_profile,
                         n_insufficient=sum(1 for p in shown_points
-                                           if p.get("insufficient") == 1 and p.get("est_x") not in (None, "")))
+                                           if p.get("insufficient") == 1 and p.get("est_x") not in (None, "")),
+                        n_planned=len(calibrator.positions))
                     show = {"info": messagebox.showinfo, "warning": messagebox.showwarning}.get(
                         kind, messagebox.showerror)
                     self.after(0, lambda: show(title, text))
@@ -3068,6 +3077,8 @@ Controls: SPACE = Record point (space), R = Redo, S = Skip (auto), Q = Cancel"""
         SAMPLES = 30
         # Auto-advance (default): each point ends by stability.Dwell; "space": the operator, as before.
         auto = self.acc_point_advance_var.get() != "space"
+        # Auto-advance: the previous point's stable gaze and its target (stability.moved_from).
+        prev_point_gaze, prev_point_target = None, None
         dwell_cfg = {"threshold_deg": self.safe_get_float(self.point_threshold_deg_var, stability.THRESHOLD_DEG),
                      "stable_s": self.safe_get_float(self.point_stable_s_var, stability.STABLE_S),
                      "max_dwell_s": self.safe_get_float(self.point_max_dwell_s_var, stability.MAX_DWELL_S)}
@@ -3080,7 +3091,10 @@ Controls: SPACE = Record point (space), R = Redo, S = Skip (auto), Q = Cancel"""
                                     self.target_center_dot_var.get())
         target.note(bundle, target_deg)
         dwell = None
-        USABLE = ("LIVE", "CACHED")
+        # Auto-advance collects only through a LIVE homography: a CACHED one is the last head pose
+        # (markers out of view, camera covered) or the previous session's seed before the first
+        # detection, and a point decided through it lands in the wrong place (1.19.2).
+        USABLE = ("LIVE",) if auto else ("LIVE", "CACHED")
         detected_marker_ids = []
         latest_gaze = None
         # For the replay files: the collect window, its SDK samples, which sample and homography
@@ -3363,6 +3377,8 @@ Controls: SPACE = Record point (space), R = Redo, S = Skip (auto), Q = Cancel"""
                     collecting = True; raw_samples, corr_samples = [], []
                     collect_t0, window, picks = int(time.time() * 1000), [], []
                     dwell = stability.Dwell(to_deg=lambda px: acc.px_to_deg(px, view_dist_cm, screen_w, screen_width_cm),
+                                            accept=stability.moved_from(prev_point_gaze, prev_point_target,
+                                                                        (tgt['x'], tgt['y'])),
                                             **dwell_cfg)
                     bundle.event("collect_start", target_idx=idx, target_name=tgt['name'],
                                  sdk_ts=streams.last_sdk_ts, mode="auto")
@@ -3419,7 +3435,9 @@ Controls: SPACE = Record point (space), R = Redo, S = Skip (auto), Q = Cancel"""
                         trial_rows.append(acc.trial_event_row(idx, tgt, collect_t0, _t1, "REC"))
                         bundle.event("point_auto_advance" if dwell.state == stability.ADVANCE
                                      else "point_insufficient", target_idx=idx, target_name=tgt['name'],
-                                     spread_deg=dwell.spread_deg, **dwell.columns())
+                                     spread_deg=dwell.spread_deg, not_moved=dwell.n_not_moved, **dwell.columns())
+                        if dwell.window is not None:
+                            prev_point_gaze, prev_point_target = (dwell.window["x"], dwell.window["y"]), (tgt['x'], tgt['y'])
                         bundle.event("collect_end", target_idx=idx, target_name=tgt['name'],
                                      sdk_ts=streams.last_sdk_ts, n_render_samples=rec["n_samples"],
                                      n_sdk_samples=_row["n_sdk_samples"], n_sdk_valid=_row["n_sdk_valid"],
@@ -4112,8 +4130,13 @@ Controls: SPACE = Record point (space), R = Redo, S = Skip (auto), Q = Cancel"""
         self._note_identity_changes()
         try:
             LAST_SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-            with open(LAST_SETTINGS_FILE, 'w', encoding='utf-8') as f:
+            # Written whole, then swapped in: a power cut during the write (it happens 1 s after
+            # any change and at every Start) used to leave a half file, and the next launch then
+            # fell back to every default (screen size, viewing distance, monitors, Sol IP).
+            tmp = LAST_SETTINGS_FILE.with_name(LAST_SETTINGS_FILE.name + ".tmp")
+            with open(tmp, 'w', encoding='utf-8') as f:
                 json.dump(self._collect_gui_values(), f, ensure_ascii=False, indent=2)
+            os.replace(tmp, LAST_SETTINGS_FILE)
         except Exception as e:
             print(f"[Settings] Failed to auto-save: {e}")
 

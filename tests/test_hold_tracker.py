@@ -194,3 +194,27 @@ def test_the_0918_catch_trial_without_valid_gaze_no_longer_passes():
     results = replay_va_hold.replay_root(os.environ["NTUH_VA_0918_ROOT"])
     outcome = {(r["session"], r["trial"]): (r["trial_type"], r["was"], r["now"]) for r in results}
     assert outcome[("s02_c5", 5)] == ("catch", "PASS", "FAIL")
+
+
+# ---------- the trial's time limit (trial_over) ----------
+def test_a_trial_ends_after_the_stimulus_time_unless_a_hold_is_in_progress():
+    from ntuh.vavf.hold_tracker import trial_over
+    assert not trial_over(4.9, 5.0, 2.0, hold_in_progress=False)
+    assert trial_over(5.1, 5.0, 2.0, hold_in_progress=False)
+    assert not trial_over(6.9, 5.0, 2.0, hold_in_progress=True)
+    assert trial_over(7.1, 5.0, 2.0, hold_in_progress=True)
+
+
+def test_a_hold_that_keeps_pausing_cannot_keep_the_trial_open():
+    """Valid and invalid samples in turn on the target's side: the hold pauses at every invalid one
+    and never reaches pass_dur, but stays in progress. The trial still ends by stim + pass."""
+    from ntuh.vavf.hold_tracker import trial_over
+    tracker, t, ended = HoldTracker(2.0), 0.0, None
+    for k in range(60 * 600):                       # 10 minutes at 60 Hz
+        t = k / 60
+        tracker.update(t, GazeSample(t, k % 2 == 0, True))
+        if trial_over(t, 5.0, 2.0, tracker.in_progress):
+            ended = t
+            break
+    assert tracker.in_progress and not tracker.passed
+    assert ended == pytest.approx(7.0, abs=2 / 60)

@@ -15,7 +15,7 @@ import pygame
 
 from ntuh.sol.connector import SolConnector, SDK_AVAILABLE
 from ntuh.sol.projector import ScreenProjector3D, create_calibration_assets
-from ntuh.recording.recorder import Recorder, DummyRecorder
+from ntuh.recording.recorder import Recorder, DummyRecorder, saving_videos_notice
 from ntuh.recording import session_bundle
 from ntuh.common.app_env import APP_DIR
 from ntuh.common.identity import output_root
@@ -36,7 +36,7 @@ from ntuh.tracking.sol_quality import (
     DashboardState, SolQualityTracker, build_summary_lines, build_quality_summary,
     sol_sample_usable,
 )
-from ntuh.vavf.hold_tracker import GazeSample, HoldTracker, trial_quality_row
+from ntuh.vavf.hold_tracker import GazeSample, HoldTracker, trial_over, trial_quality_row
 from ntuh.tracking.sol_session import run_sol_worker
 from ntuh.ui.tester_dashboard import TesterDashboard
 
@@ -848,7 +848,7 @@ def run_test(cfg, sol_context=None):
             if dashboard is not None: dashboard.stop()
             finalize_sol_quality_metrics()
             save_va_result()            # the operator stopped the test: recorded as not finished
-            recorder.close()
+            recorder.close(on_wait=saving_videos_notice(win))
             bundle.event("abort", key="q", where="quality_gate", trial=trial_number)
             pygame.quit()
             bundle.finish("aborted", "operator_q")
@@ -894,7 +894,7 @@ def run_test(cfg, sol_context=None):
                     if dashboard is not None: dashboard.stop()
                     finalize_sol_quality_metrics()
                     save_va_result()    # the operator stopped the test: recorded as not finished
-                    recorder.close()
+                    recorder.close(on_wait=saving_videos_notice(win))
                     bundle.event("abort", key="q", where="trial", trial=trial_number)
                     pygame.quit()
                     bundle.finish("aborted", "operator_q")
@@ -1142,7 +1142,7 @@ def run_test(cfg, sol_context=None):
             clock.tick(60)
             if dashboard is not None:
                 dashboard.pump()   # tester dashboard on the MAIN thread (stimulus phase)
-            if t > cfg['stim_dur'] and not hold.in_progress: break
+            if trial_over(t, cfg['stim_dur'], cfg['pass_dur'], hold.in_progress): break
           except Exception as frame_err:
             # [FIX] Log frame-level errors but continue
             import traceback
@@ -1323,7 +1323,7 @@ def run_test(cfg, sol_context=None):
 
     # Nothing is recorded on the result screen: finish the videos now, so they are playable even
     # if the program is closed or killed there.
-    recorder.close()
+    recorder.close(on_wait=saving_videos_notice(win, dashboard))
 
     # Result Screen: the threshold in large type, a decimal acuity only when a conversion is
     # selected, then the rule and the provisional notice.

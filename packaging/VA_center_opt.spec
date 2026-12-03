@@ -104,11 +104,8 @@ if os.path.exists(os.path.join(ROOT, 'calibration_images')):
     datas += [(os.path.join(ROOT, 'calibration_images'), 'calibration_images')]
 if os.path.exists(os.path.join(ROOT, 'stimulus_images')):
     datas += [(os.path.join(ROOT, 'stimulus_images'), 'stimulus_images')]
-if os.path.exists(os.path.join(ROOT, 'calibration_profiles', 'anonymous_9pt')):
-    datas += [
-        (os.path.join(ROOT, 'calibration_profiles', 'anonymous_9pt'),
-         os.path.join('calibration_profiles', 'anonymous_9pt'))
-    ]
+# The default webcam model only: never the rest of calibration_profiles/ (pyinstaller_helpers).
+datas += pyinstaller_helpers.default_webcam_model_datas(ROOT)
 
 # ===================== Binaries (manual DLL inclusion) =====================
 binaries = pyinstaller_helpers.collect_manual_binaries()

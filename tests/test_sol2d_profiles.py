@@ -160,3 +160,11 @@ def test_switching_the_webcam_folder_does_not_move_the_sol_profile_folder(tmp_pa
     assert sp.webcam_choice(empty, default, "pick", picked=empty) == ("picked_folder_without_model", None)
     assert sp.webcam_choice(empty, empty, "default") == ("default_model_missing", None)
     assert sp.webcam_choice(default, empty) == ("calibration_folder", str(default))
+
+
+def test_the_subject_code_matches_whatever_its_letter_case():
+    """Calibrated as S01, tested as s01 (the run numbering already ignored the case)."""
+    from ntuh.sol import sol2d_profiles as sp
+    prof = {"subject_code": "S01", "condition_code": "C3", "calibration_timestamp": "2026-12-03T10:00:00"}
+    assert sp.select([prof], [], "s01", "C3") is prof
+    assert sp.select([prof], [], "s02", "C3") is None

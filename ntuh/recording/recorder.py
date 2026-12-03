@@ -24,6 +24,41 @@ def close_open_recorders():
 atexit.register(close_open_recorders)
 
 
+def saving_videos_notice(win=None, dashboard=None):
+    """An on_wait callback for Recorder.close() in a test flow: shows "Saving videos" on the subject
+    window once and keeps both windows answering Windows while the encoders finish (13 - 17 s after
+    a one-minute test on the bench). Without it the windows froze and Windows offered to end the
+    program, which would leave the videos unfinished. Input during the wait is dropped."""
+    shown = []
+
+    def on_wait():
+        import pygame
+        if not shown:
+            shown.append(True)
+            try:
+                if win is not None:
+                    win.fill((40, 40, 40))
+                    font = pygame.font.SysFont(None, 56)
+                    for i, line in enumerate(("Saving videos...",
+                                              "Please wait. Do not close the program.")):
+                        img = font.render(line, True, (255, 255, 255))
+                        win.blit(img, img.get_rect(center=(win.get_width() // 2,
+                                                           win.get_height() // 2 - 40 + 80 * i)))
+                    pygame.display.flip()
+            except Exception:
+                pass
+        try:
+            pygame.event.get()
+        except Exception:
+            pass
+        if dashboard is not None:
+            try:
+                dashboard.pump()
+            except Exception:
+                pass
+    return on_wait
+
+
 from ntuh.common.identity import session_folder_name
 from ntuh.vavf.hold_tracker import TRIAL_QUALITY_COLUMNS
 
@@ -547,10 +582,11 @@ class Recorder:
             except Exception as e:
                 print(f"Error writing Sol CSV: {e}")
 
-    def close(self):
+    def close(self, on_wait=None):
         """Stop recording and return only when every worker has written its queue, released its
         video writer (the mp4 trailer) and closed its timestamp CSV. Never gives up on a slow
-        encoder: it prints progress instead. A second call does nothing."""
+        encoder: it prints progress instead. A second call does nothing. on_wait() is called about
+        10 times a second while it waits (see saving_videos_notice)."""
         if self._closed:
             return
         self._closed = True
@@ -564,11 +600,19 @@ class Recorder:
         queues = [self.queue_webcam, self.queue_screen, self.queue_sol,
                   self.queue_webcam_csv, self.queue_sol_csv]
 
-        t0 = time.time()
+        t0 = last_report = time.time()
         for t, name, q in zip(threads, names, queues):
             while t.is_alive():
-                t.join(timeout=5.0)
-                if t.is_alive():
+                t.join(timeout=0.1 if on_wait else 5.0)
+                if not t.is_alive():
+                    break
+                if on_wait:
+                    try:
+                        on_wait()
+                    except Exception:
+                        pass
+                if not on_wait or time.time() - last_report >= 5.0:
+                    last_report = time.time()
                     print(f"[Recorder] Saving videos: {name} still writing, {q.qsize()} frames "
                           f"queued ({time.time() - t0:.0f} s). Do not close the program.")
 
@@ -607,6 +651,6 @@ class DummyRecorder:
     def log_trial_quality(self, *args, **kwargs):
         pass
 
-    def close(self):
+    def close(self, on_wait=None):
         self.running = False
         print("[Practice Mode] DummyRecorder closed (no data recorded)")

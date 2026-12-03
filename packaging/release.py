@@ -54,9 +54,48 @@ def build():
     run([sys.executable, "packaging/stage_release.py"])
 
 
+# Folders the apps write next to their exe: in a release they must be empty (testing the built
+# exes from dist/ fills them; then rebuild, or empty them).
+OUTPUT_DIRS = {"VA_output", "VF_output", "logs", "accuracy_test", "calibration_sessions", "verify_gaze"}
+# Files the apps write at run time, or developer files, never shipped.
+FORBIDDEN_NAMES = {"last_settings_opt.json", "calibration_config.json", "direct_url.json"}
+
+
+def dist_problems(dist=DIST):
+    """Files in dist/ that must not ship: anything in an app's output folders, run-time settings and
+    crash logs, Sol offset profiles, and any calibration profile other than the default webcam
+    model (packaging/pyinstaller_helpers.py). Returns a list of 'path: reason'."""
+    sys.path.insert(0, str(ROOT / "packaging"))
+    from pyinstaller_helpers import DEFAULT_WEBCAM_MODEL_DIR, DEFAULT_WEBCAM_MODEL_FILES
+    model_dir = Path(DEFAULT_WEBCAM_MODEL_DIR).as_posix()
+    out = []
+    for p in sorted(dist.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(dist).as_posix()
+        parts = rel.split("/")
+        inner = "/".join(parts[2:] if len(parts) > 2 and parts[1] == "_internal" else parts[1:])
+        if parts[0] in APPS and len(parts) > 1 and parts[1] in OUTPUT_DIRS:
+            out.append(f"{rel}: written by a test run")
+        elif p.name in FORBIDDEN_NAMES or p.name.endswith("_crash_log.txt"):
+            out.append(f"{rel}: run-time or developer file")
+        elif p.name.endswith("_offset.json"):
+            out.append(f"{rel}: a Sol offset profile")
+        elif inner.startswith("calibration_profiles/") and not (
+                inner.rsplit("/", 1)[0] == model_dir and p.name in DEFAULT_WEBCAM_MODEL_FILES):
+            out.append(f"{rel}: not the default webcam model")
+    return out
+
+
 def make_zip(name):
     if not DIST.is_dir():
         print("ERROR: dist/ not found - build first (omit --no-build).", file=sys.stderr)
+        return None
+    problems = dist_problems()
+    if problems:
+        print("ERROR: dist/ holds files that must not be released (nothing was zipped):", file=sys.stderr)
+        for line in problems:
+            print("  " + line, file=sys.stderr)
         return None
     RELEASE.mkdir(exist_ok=True)
     for old in RELEASE.glob("*.zip"):
@@ -70,9 +109,9 @@ def make_zip(name):
     return zpath, len(files)
 
 
-def git_dirty():
-    out = subprocess.run(["git", "status", "--porcelain"], cwd=str(ROOT),
-                         capture_output=True, text=True)
+def git_dirty(untracked=True):
+    out = subprocess.run(["git", "status", "--porcelain"] + ([] if untracked else ["--untracked-files=no"]),
+                         cwd=str(ROOT), capture_output=True, text=True)
     return bool(out.stdout.strip())
 
 
@@ -94,7 +133,14 @@ def main():
     ap.add_argument("--no-build", action="store_true", help="package existing dist/ (skip PyInstaller)")
     ap.add_argument("--tag", action="store_true", help="create per-app git tags for the current versions")
     ap.add_argument("--name", default="NTUH_EyeTracking_Suite", help="base name for the zip")
+    ap.add_argument("--allow-dirty", action="store_true",
+                    help="build although tracked files differ from the commit (a test build only)")
     args = ap.parse_args()
+
+    if not args.no_build and git_dirty(untracked=False) and not args.allow_dirty:
+        print("ERROR: tracked files differ from the commit, so the build would not match its build_id. "
+              "Commit or stash them, or pass --allow-dirty for a test build.", file=sys.stderr)
+        return 1
 
     vers = app_versions()
     print("App versions: " + ", ".join(f"{a} v{vers[a]}" for a in APPS))

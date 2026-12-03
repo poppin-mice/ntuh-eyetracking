@@ -88,6 +88,15 @@ class HoldTracker:
         return self.passed
 
 
+def trial_over(t, stim_dur, pass_dur, hold_in_progress):
+    """True when a trial t seconds old must end. It ends after stim_dur unless a hold is in progress;
+    a hold gets at most pass_dur more. Without the cap a hold that keeps pausing (valid and invalid
+    samples in turn on the target's side) never ends, and neither does the trial. Before rule
+    version 2 a hold always ended within pass_dur, so a trial never ran past stim_dur + pass_dur;
+    it does not now either. A hold still open at the cap is a FAIL."""
+    return t > stim_dur and (not hold_in_progress or t > stim_dur + pass_dur)
+
+
 def trial_quality_row(trial_number, samples, t_start, t_end, final_window_s, hold_start=None):
     """One row of trial_quality.csv (TRIAL_QUALITY_COLUMNS).
 

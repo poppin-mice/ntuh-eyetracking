@@ -45,6 +45,11 @@ calibration and the accuracy test. Fed every SDK sample of a point as it arrives
 - dwell: the device time between consecutive usable samples. ADVANCE as soon as a trailing window
   is stable (the window is the result); INSUFFICIENT when dwell reaches max_ms first (the result
   is then the steadiest_window of all usable samples, or None).
+- accept (VA_center_opt 1.19.2): a stable window counts only when accept(median x, median y) is
+  true. The flows pass moved_from(): the subject must have left the previous point. Without it a
+  subject who kept looking at the previous target for about a second advanced the point there (the
+  calibration then trained a point on the wrong target and still said "Calibration Complete").
+  An INSUFFICIENT window that fails it is dropped (no result for that point).
 """
 import math
 
@@ -61,6 +66,8 @@ LEGACY_RENDER_FRAMES = 30       # today's point: the mean of the first 30 render
 # pilot and the 2026-09-18 field data (PR of B-D24); to be checked on sample-level sessions.
 STABLE_S, MAX_DWELL_S, THRESHOLD_DEG = 1.0, 5.0, 1.5
 STABLE_QUANTILE = 90
+MAX_GAP_MS = 500.0      # no sample for longer (a dropout, not a blink: a blink still sends invalid
+                        # samples) breaks the usable run, and the gap adds no dwell time (1.19.2)
 ADVANCE, INSUFFICIENT = "advance", "insufficient"
 DWELL_COLUMNS = ["dwell_s", "n_stable", "insufficient", "threshold_deg"]   # at the end of both files
 
@@ -138,6 +145,24 @@ def dwell_estimate(dwell):
             "window_spread_px": spread}
 
 
+def moved_from(prev_xy, prev_target, target, fraction=0.5):
+    """An accept() for Dwell, or None (no check). prev_xy: the median gaze of the previous point's
+    stable window; prev_target / target: the previous and the current target, all in the same screen
+    coordinates as the samples fed. A window counts only when its median is at least fraction of
+    the target-to-target distance away from prev_xy. A constant gaze error (no calibration yet)
+    moves with the gaze and cancels out, so the check does not depend on how good the tracking is."""
+    if prev_xy is None or prev_target is None or target is None:
+        return None
+    try:
+        sep = math.hypot(float(target[0]) - float(prev_target[0]), float(target[1]) - float(prev_target[1]))
+        px, py = float(prev_xy[0]), float(prev_xy[1])
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(sep) and sep > 0 and math.isfinite(px) and math.isfinite(py)):
+        return None
+    return lambda x, y: math.hypot(x - px, y - py) >= fraction * sep
+
+
 class Dwell:
     """Auto-advance of one point (module docstring). feed() every SDK sample as it arrives; it
     returns None while waiting, then ADVANCE or INSUFFICIENT (and the same from then on).
@@ -145,8 +170,10 @@ class Dwell:
     sample in it) and "valid_items" (of its valid samples), or None.
     dwell_ms / spread_deg (of the newest trailing window): for the examiner view."""
 
-    def __init__(self, threshold_deg, to_deg, stable_s=STABLE_S, max_dwell_s=MAX_DWELL_S):
+    def __init__(self, threshold_deg, to_deg, stable_s=STABLE_S, max_dwell_s=MAX_DWELL_S, accept=None):
         self.threshold_deg, self.to_deg = float(threshold_deg), to_deg
+        self.accept = accept
+        self.n_not_moved = 0        # stable windows refused by accept (still on the previous point)
         self.stable_ms, self.max_ms = 1000.0 * stable_s, 1000.0 * max_dwell_s
         self.t, self.xy, self.ok, self.items = [], [], [], []    # the usable samples, in order
         self.run = 0                # index of the first sample of the current usable run
@@ -157,11 +184,13 @@ class Dwell:
     def feed(self, t_ms, xy, valid, usable=True, item=None):
         if self.state is not None or t_ms is None or (self.last_t is not None and t_ms <= self.last_t):
             return self.state                       # decided, or not fresh
-        if usable and self.last_usable:
+        gap = self.last_t is not None and t_ms - self.last_t > MAX_GAP_MS
+        if usable and self.last_usable and not gap:
             self.dwell_ms += t_ms - self.last_t
         self.last_t, self.last_usable = t_ms, usable
+        if not usable or gap:
+            self.run = len(self.t)          # a window never spans a dropout
         if not usable:
-            self.run = len(self.t)
             return None
         ok = bool(valid) and xy is not None and all(math.isfinite(v) for v in xy)
         self.t.append(float(t_ms))
@@ -172,9 +201,14 @@ class Dwell:
         if w is not None:
             self.spread_deg = self.to_deg(w["spread_px"])
             if self.spread_deg <= self.threshold_deg:
-                return self._decide(ADVANCE, w)
+                if self.accept is None or self.accept(w["x"], w["y"]):
+                    return self._decide(ADVANCE, w)
+                self.n_not_moved += 1
         if self.dwell_ms >= self.max_ms:
-            return self._decide(INSUFFICIENT, steadiest_window(self.t, self.xy, self.ok, self.stable_ms))
+            w = steadiest_window(self.t, self.xy, self.ok, self.stable_ms)
+            if w is not None and self.accept is not None and not self.accept(w["x"], w["y"]):
+                w = None
+            return self._decide(INSUFFICIENT, w)
         return None
 
     def _trailing(self):

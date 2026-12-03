@@ -109,11 +109,12 @@ def select(profiles, sessions, subject_code, condition_code):
     subject and condition after the subject's previous session. "Previous session" is the
     latest test session of the subject in ANOTHER condition: a retake of the same condition
     still finds the profile made for it, a profile from an earlier condition or visit does not."""
+    same = lambda code: str(code or "").casefold() == str(subject_code or "").casefold()   # S01 = s01
     starts = [_local(s["started_at"]) for s in sessions
-              if s["subject_code"] == subject_code and s["condition_code"] != condition_code]
+              if same(s["subject_code"]) and s["condition_code"] != condition_code]
     cutoff = max([t for t in starts if t], default=None)
     usable = [(made, p) for p in profiles
-              if p["subject_code"] == subject_code and p["condition_code"] == condition_code
+              if same(p["subject_code"]) and p["condition_code"] == condition_code
               for made in [_local(p["calibration_timestamp"])]
               if made and (cutoff is None or made > cutoff)]
     return max(usable, key=lambda m: m[0])[1] if usable else None

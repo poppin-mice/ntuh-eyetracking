@@ -229,8 +229,62 @@ VA_center_opt
            the 2D gaze method only. The examiner view shows the
            status for the whole test; session_meta.json our_calibration.expected = a profile
            was picked, plus gaze_method; events.csv gains profile_selected.
+    1.12.0 Accuracy test: every Sol sample, homography and point is logged (bundle version 2:
+           sol_gaze_data.csv, homography_log.csv, targets.csv, points.csv, trial_events.csv;
+           new events gate_check, target_show, space_pressed, collect_start/end,
+           h_state_change), so a test can be replayed; tools/check_accuracy_replay.py
+           recomputes it. The report's headline is unchanged. Fix: every SDK sample reached the
+           parent with time 0 (the SDK's field is timestamp_ms, not timestamp).
+    1.13.0 Start screen (General tab): Subject Code (format-checked; spaces and non-ASCII
+           refused), Condition, Run (computed per subject, condition and test today) and
+           Collection; the User Name is derived (s01 + C3 -> s01_c3). Start Calibration locks
+           subject and condition until that condition's accuracy test is done (Unlock asks and
+           is logged); the accuracy dialog refuses another condition. Outputs always go under
+           the program folder. Fix: the VF crash dialog named va_crash_log.txt.
+    1.14.0 Verify Gaze (Webcam) writes a record in verify_gaze/<User Name>_<time>/ (every
+           collection is logged; doc/dev/COLLECTION_FLOWS.md lists the flows).
     1.15.0 The 3D Sol gaze method and its 3D offset calibration are removed (REQ-0034): 2D
            is the only method; a saved "3D" setting is read as 2D with a console notice.
+    1.16.0 Sol 2D profiles are never overwritten: each calibration is a new file
+           calibration_profiles/sol2d/<calib_session_id>.json with subject, condition and its
+           points. A test uses the newest profile of the same subject and condition made after
+           the subject's previous session in another condition (a profile not made today asks
+           first). Old <User Name>_sol_2d_offset.json files are still read, never written. The
+           Sol profile folder is fixed; the Webcam tab's Calibration Folder is for the webcam
+           model only, and a folder without one asks what to do (recorded).
+    1.16.1 "Clear Offset" is gone from the routine flow: "Delete profile..." (Sol Calib tab,
+           Advanced) asks first, names subject, condition and file, and moves the profile to
+           sol2d/_deleted/ instead of deleting it; refused while locked and for old profiles.
+    1.17.0 Sol 2D calibration: every sample is logged (sol_gaze_data.csv, homography_log.csv;
+           calib_points.csv gains 12 columns at the end); about 3 s per point ("Collect per
+           Point"); a point is the median of its steadiest valid second (steadiest_1s_median,
+           the old 30-frame mean stays selectable). A point without a steady second is not
+           accepted: SPACE again.
+    1.18.0 Auto-advance (default) for the calibration and the accuracy test: a point ends after
+           1 s of stable gaze (90 % of valid, fresh samples within 1.5 deg of their median) or
+           after 5 s as "insufficient"; R redoes, S skips; SPACE stays selectable. points.csv
+           and calib_points.csv gain dwell_s, n_stable, insufficient, threshold_deg.
+    1.19.0 The calibration and accuracy-test target can be a picture (PNG, JPG) or an animated
+           GIF, sized in degrees (default 2.5) with an optional centre dot; a file that cannot
+           be read falls back to the ring with a warning event. Recorded in session_meta.json.
+    1.19.1 The videos are finished on every way a VA or VF test ends (before the result
+           screen, on Q, on an error, at exit), waiting for the last frame instead of giving up
+           after 5 s; timestamp CSVs reach the disk about once a second.
+           tools/recover_unfinished_videos.py restores the videos of a killed session.
+    1.19.2 Fixes from the release review (2026-12-03):
+           - A VA trial never runs past Stimulus + Pass Duration: with the 1.10.0 rule a hold
+             that kept pausing (valid and invalid samples in turn) kept the trial open without
+             limit. A hold still open then is a FAIL.
+           - While the videos are saved (13-17 s after a one-minute test) the subject screen
+             says "Saving videos... Do not close the program" and both windows keep answering;
+             they froze before, and Windows offered to end the program.
+           - Auto-advance needs the gaze to leave the previous point: a subject who kept
+             looking at the previous target advanced the point there, and the calibration
+             trained it on the wrong target. A sample dropout over 0.5 s breaks the stable
+             second; the accuracy test under auto collects only through a LIVE homography; a
+             calibration with fewer points than planned ends with a warning.
+           - Settings are saved atomically (a power cut left a half file and every default).
+           - Sol profile selection ignores the letter case of the subject code.
 calibration
     1.0.0  Baseline: versioning introduced.
     1.0.1  Multi-screen selection, screen-width (cm) input, image size shown in
@@ -271,6 +325,15 @@ calibration
            follows at once.
     1.3.0  Everything the program prints is kept in logs/console_<time>.log next to the exe
            (session bundle v1, doc/session_bundle.md).
+    1.4.0  Every webcam calibration run writes its own record in
+           calibration_sessions/<user>_<pts>pt_<time>/ (every calibration frame, per-point
+           statistics, the training set, a copy and sha256 of the saved model,
+           gazefollower.log). A model that was not saved says "Not saved"; an error during the
+           calibration is recorded and shown. Fix: gazefollower.log was empty.
+    1.5.0  Program folder resolved like VA_center_opt; file and folder names made safe in one
+           place (names with spaces or punctuation change).
+    1.5.1  The participant field is "Participant code" and takes a code only (1-3 letters and
+           2-3 digits, or "anonymous"): a name typed there went into folder names and records.
 replayer
     1.0.0  Baseline: versioning introduced.
     1.1.0  A "Font" spinner in the menu-bar corner, applied live and remembered between runs
@@ -318,12 +381,24 @@ replayer
            unpacked 6, so the first repaint raised inside paintEvent and PyQt6 ended the
            process. The tooltip text now comes from a small Qt-free function that reads the
            whole trial, and it tags a catch trial CATCH, like the trial list does.
+    1.3.0  Accuracy-test and Sol 2D calibration sessions open in their own window (header
+           badges, the subject screen redrawn with targets and gaze, a timeline, and a
+           per-point table of logged next to recomputed values); batch QC export (one PNG per
+           session and qc_summary.csv into a folder the user picks). Nothing is written into a
+           session folder.
+    1.3.1  A VA/VF session whose videos were never finished (a killed program) opens: the
+           replayer makes playable copies by itself in %LOCALAPPDATA%, never in the session
+           folder, and opens the session without video when none can be repaired (1.2.x refused
+           the whole session). An accuracy / calibration session that ends in a cut-off row or
+           NUL bytes opens, and one that cannot be shown gives a message instead of closing the
+           replayer; the batch export goes on past it (qc_summary.csv gains "error").
+           Auto-advance calibration points (stable_dwell_median) are recomputed.
 """
 
 APP_VERSIONS = {
-    "VA_center_opt": "1.15.0",
-    "calibration": "1.3.0",
-    "replayer": "1.2.1",
+    "VA_center_opt": "1.19.2",
+    "calibration": "1.5.1",
+    "replayer": "1.3.1",
 }
 
 

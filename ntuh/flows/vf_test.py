@@ -12,7 +12,7 @@ import numpy as np
 import pygame
 
 from ntuh.sol.projector import ScreenProjector3D, create_calibration_assets
-from ntuh.recording.recorder import Recorder, DummyRecorder
+from ntuh.recording.recorder import Recorder, DummyRecorder, saving_videos_notice
 from ntuh.recording import session_bundle
 from ntuh.common.identity import output_root
 from ntuh.sol import offset_choice
@@ -811,7 +811,7 @@ def run_vf_test(cfg, sol_context=None):
 
         # Nothing is recorded on the summary screen: finish the videos now (the finally below
         # stays as the safety net; a second close does nothing).
-        recorder.close()
+        recorder.close(on_wait=saving_videos_notice(win, dashboard))
 
         # Show summary
         if results:

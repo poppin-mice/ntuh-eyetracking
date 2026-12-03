@@ -148,3 +148,56 @@ def test_dwell_columns_are_appended_at_the_end_of_both_files():
     assert acc.POINT_COLUMNS[-4:] == st.DWELL_COLUMNS == oc.CALIB_POINT_COLUMNS[-4:]
     assert acc.POINT_COLUMNS[:len(acc.ACCURACY_DATA_COLUMNS)] == acc.ACCURACY_DATA_COLUMNS
     assert oc.CALIB_POINT_COLUMNS[-5] == "window_spread_px" and acc.POINT_COLUMNS[-5] == "err_corr_valid_median_deg"
+
+
+# ---------- 1.19.2: the subject must have left the previous point; dropouts break the window ----------
+PREV_TARGET = (1500.0, 360.0)
+
+
+def test_a_subject_still_on_the_previous_target_does_not_advance_the_point():
+    """Held the previous target for 2 s, then moved: the point advances on the new target only."""
+    def xy(t):
+        return (PREV_TARGET[0] + math.sin(37 * t), PREV_TARGET[1]) if t < 2.0 else tremor(t)
+    accept = st.moved_from(PREV_TARGET, PREV_TARGET, TARGET)
+    dwell, t = run(make_sol_stream(6.0, 120, xy=xy), st.Dwell(st.THRESHOLD_DEG, to_deg, accept=accept))
+    assert dwell.state == st.ADVANCE and t >= 2.85
+    assert abs(dwell.window["x"] - TARGET[0]) < 5 and dwell.n_not_moved > 0
+
+
+def test_without_the_check_the_same_subject_advanced_on_the_previous_target():
+    def xy(t):
+        return (PREV_TARGET[0] + math.sin(37 * t), PREV_TARGET[1]) if t < 2.0 else tremor(t)
+    dwell, t = run(make_sol_stream(6.0, 120, xy=xy))
+    assert dwell.state == st.ADVANCE and abs(dwell.window["x"] - PREV_TARGET[0]) < 5
+
+
+def test_a_constant_gaze_error_does_not_trip_the_check():
+    """No calibration yet: the gaze sits 6 deg (300 px) left of every target. Moving from the
+    previous target to this one still counts as moving."""
+    off = -300.0
+    accept = st.moved_from((PREV_TARGET[0] + off, PREV_TARGET[1]), PREV_TARGET, TARGET)
+    dwell, t = run(make_sol_stream(4.0, 120, xy=lambda t: (tremor(t)[0] + off, tremor(t)[1])),
+                   st.Dwell(st.THRESHOLD_DEG, to_deg, accept=accept))
+    assert dwell.state == st.ADVANCE and t < 1.3
+
+
+def test_never_leaving_the_previous_target_is_insufficient_without_a_result():
+    accept = st.moved_from(PREV_TARGET, PREV_TARGET, TARGET)
+    dwell, _ = run(make_sol_stream(7.0, 120, xy=lambda t: (PREV_TARGET[0] + math.sin(37 * t), PREV_TARGET[1])),
+                   st.Dwell(st.THRESHOLD_DEG, to_deg, accept=accept))
+    assert dwell.state == st.INSUFFICIENT and dwell.window is None
+    assert st.dwell_estimate(dwell) is None
+
+
+def test_no_check_for_the_first_point():
+    assert st.moved_from(None, None, TARGET) is None
+    assert st.moved_from(PREV_TARGET, PREV_TARGET, PREV_TARGET) is None      # same place: no check
+
+
+def test_two_samples_across_a_dropout_are_not_a_stable_second():
+    """A Sol stream that stops for a second: the samples on both sides do not make a window, and
+    the dropout adds no dwell time."""
+    dwell = st.Dwell(st.THRESHOLD_DEG, to_deg)
+    assert dwell.feed(0.0, TARGET, True) is None
+    assert dwell.feed(1100.0, TARGET, True) is None
+    assert dwell.dwell_ms == 0.0
