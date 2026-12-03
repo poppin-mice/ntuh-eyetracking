@@ -4130,8 +4130,13 @@ Controls: SPACE = Record point (space), R = Redo, S = Skip (auto), Q = Cancel"""
         self._note_identity_changes()
         try:
             LAST_SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-            with open(LAST_SETTINGS_FILE, 'w', encoding='utf-8') as f:
+            # Written whole, then swapped in: a power cut during the write (it happens 1 s after
+            # any change and at every Start) used to leave a half file, and the next launch then
+            # fell back to every default (screen size, viewing distance, monitors, Sol IP).
+            tmp = LAST_SETTINGS_FILE.with_name(LAST_SETTINGS_FILE.name + ".tmp")
+            with open(tmp, 'w', encoding='utf-8') as f:
                 json.dump(self._collect_gui_values(), f, ensure_ascii=False, indent=2)
+            os.replace(tmp, LAST_SETTINGS_FILE)
         except Exception as e:
             print(f"[Settings] Failed to auto-save: {e}")
 
