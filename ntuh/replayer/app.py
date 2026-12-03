@@ -255,10 +255,39 @@ class ReplayerApp(QMainWindow):
             self._acc_cal_windows[-1].show()
             self._status_label.setText(f"Opened as Calibration / Accuracy session: {os.path.basename(d)}")
             return
-        if self.engine.load_session(d):
-            self._status_label.setText(f"Loaded: {os.path.basename(d)}")
+        dialog = []                          # made on the first progress call: only when a video is repaired
+
+        def progress(name, done, total):
+            from PyQt6.QtWidgets import QProgressDialog
+            if not dialog:
+                dialog.append(QProgressDialog("", None, 0, 100, self))
+                dialog[0].setWindowTitle("Repairing videos")
+                dialog[0].setWindowModality(Qt.WindowModality.WindowModal)
+                dialog[0].setMinimumDuration(0)
+            dialog[0].setLabelText(f"{name} was not finished when the recording stopped.\n"
+                                   f"Making a playable copy (the session folder is not changed)...")
+            dialog[0].setValue(min(99, int(100 * done / total)) if total else 0)
+            QApplication.processEvents()
+
+        try:
+            loaded = self.engine.load_session(d, progress=progress)
+        finally:
+            if dialog:
+                dialog[0].close()
+        if loaded:
+            repaired = len(self.engine.video_notes)
+            self._status_label.setText(f"Loaded: {os.path.basename(d)}"
+                                       + (f" — {repaired} video(s) not finished, see message" if repaired else ""))
         else:
             self._status_label.setText("Failed to load session — no valid timestamps found")
+        if self.engine.video_notes:
+            from PyQt6.QtWidgets import QMessageBox
+            QMessageBox.information(
+                self, "Open Session",
+                "The recording of this session did not finish normally (for example the program was "
+                "closed by force), so some videos had no index.\n\n" + "\n".join(self.engine.video_notes)
+                + "\n\nThe frames after the last timestamp row have no time and are not shown. "
+                  "The session folder was not changed.")
 
     def _batch_qc_export(self):
         """Every accuracy / calibration session below a folder: one PNG each and qc_summary.csv,
