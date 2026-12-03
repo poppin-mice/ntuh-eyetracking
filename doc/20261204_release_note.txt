@@ -1,0 +1,136 @@
+==============================================================================
+ NTUH Eye-Tracking Suite - Release Notes
+ Build date: 2026-12-04
+==============================================================================
+
+This release follows the 2026-08-27 build (same three programs:
+VA_center_opt.exe, calibration.exe, replayer.exe). It is a large release:
+please read the sections marked (CHANGED WORKFLOW) before the next
+collection. Detailed documentation is in VA_center_opt.md, calibration.md,
+replayer.md and session_bundle.md in this folder.
+
+------------------------------------------------------------------------------
+ VERSION NUMBERS
+------------------------------------------------------------------------------
+Each program shows its version in the window title bar:
+      VA_center_opt   v1.19.2  (changed this release; was v1.5.0)
+      calibration     v1.5.1   (changed this release; was v1.2.0)
+      replayer        v1.3.1   (changed this release; was v1.2.0)
+Please include the version shown in the title when reporting an issue.
+
+------------------------------------------------------------------------------
+ 1. START SCREEN: SUBJECT, CONDITION, RUN  (VA_center_opt)  (CHANGED WORKFLOW)
+------------------------------------------------------------------------------
+The free-text "User Name" is replaced by separate fields on the General tab:
+
+  - Subject Code: a code only, e.g. s01 (1-3 letters then 2-3 digits).
+    Spaces and Chinese characters are refused: never type a name.
+  - Condition: C1 - C5.
+  - Run: counted by the program (sessions of the same subject, condition
+    and test today + 1). A retake therefore gets sess2, sess3, ...
+  - The User Name is now filled in by the program (s01 + C3 -> s01_c3).
+
+"Start Calibration" needs a Condition and then locks subject and condition
+until that condition's accuracy test is done ("Unlock" ends it early; it
+asks first and is recorded). The accuracy test refuses a condition other
+than the one on the General tab.
+
+All outputs (VA_output, VF_output, accuracy_test, calibration_sessions,
+logs) are now always next to the program, wherever it is started from.
+
+------------------------------------------------------------------------------
+ 2. SOL CALIBRATION AND ACCURACY TEST  (VA_center_opt)  (CHANGED WORKFLOW)
+------------------------------------------------------------------------------
+  - Only the 2D method remains; the 3D method is removed.
+  - A calibration is never overwritten: each one is saved as a new file in
+    calibration_profiles\sol2d\. A test uses the newest calibration of the
+    same subject and condition. A calibration not made today asks first.
+  - C3 and C5 cannot start without our calibration unnoticed: a missing
+    calibration is an error dialog, and going on without it needs the
+    operator code and is recorded. C1, C2 and C4 never apply it.
+  - "Clear Offset" is no longer a routine step. "Delete profile..." (Sol
+    Calib tab, Advanced) asks first and moves the file to
+    calibration_profiles\sol2d\_deleted\ instead of deleting it.
+  - Points advance by themselves (new default, "Point Advance: auto"): a
+    point ends after 1 second of steady gaze, or after 5 seconds, when it is
+    marked "insufficient". R redoes the current point, S skips it, Q stops.
+    The subject must move on to the new target: a point does not advance
+    while the subject is still looking at the previous one. SPACE as before
+    is still available (Point Advance: space).
+  - A calibration that ends with insufficient points, or with fewer points
+    than planned, says so in a warning: calibrate again in that case.
+  - The target can be a picture or an animated GIF ("Accuracy Target Image"
+    and the calibration target image), sized in degrees (default 2.5).
+  - Every Sol sample of a calibration and of an accuracy test is now saved,
+    so a test can be checked and recomputed afterwards.
+
+------------------------------------------------------------------------------
+ 3. VA RESULT AND PASS RULE  (VA_center_opt)
+------------------------------------------------------------------------------
+  - THE VA RESULT CHANGES MEANING. It is now a level the subject actually
+    reached, in cpd (settings "VA Threshold Rule" and "VA Conversion"). The
+    old screen showed the NEXT level, which could be one the subject never
+    passed. Every result is marked "PROVISIONAL - not for clinical use".
+    va_result.json keeps the old value for comparison.
+  - Only valid, current Sol gaze counts toward the Pass Duration. Before, a
+    frozen gaze point on the target's side could pass a trial with no eye
+    detected. A trial lasts at most Stimulus Duration + Pass Duration.
+    Results before and after this release are therefore not directly
+    comparable; trial_quality.csv records which rule a session used.
+  - VA and VF apply our Sol calibration only when one is picked on the Sol
+    Calib tab ("Sol offset for VA/VF", OFF by default).
+
+------------------------------------------------------------------------------
+ 4. EVERY TEST KEEPS ITS OWN RECORD
+------------------------------------------------------------------------------
+Every VA, VF, accuracy-test, calibration and Verify Gaze folder now holds
+session_meta.json (program version, settings, subject, condition, operator,
+start and end, how it ended, a checksum of every file), events.csv and
+console.log, plus a copy of each calibration it used. New setting: Operator
+Code (General tab). New "Sol built-in calibration done" box and Chronus
+participant code on the Sol tab. Details: session_bundle.md.
+
+------------------------------------------------------------------------------
+ 5. VIDEOS ARE ALWAYS FINISHED  (VA_center_opt)
+------------------------------------------------------------------------------
+On 2026-10-30 a test was ended while the videos were still being written,
+and no player could open them. Now the videos are finished on every way a
+test ends. This takes 10-20 seconds after a test: the subject screen shows
+"Saving videos... Please wait. Do not close the program." Wait for it. Do
+not end the program with Task Manager.
+
+------------------------------------------------------------------------------
+ 6. WEBCAM CALIBRATION  (calibration)
+------------------------------------------------------------------------------
+  - The field is now "Participant code" and accepts a code only (e.g. s01),
+    or "anonymous" for the default model.
+  - Every run keeps its own record in calibration_sessions\.
+  - In VA_center_opt the Webcam tab's Calibration Folder is now for the
+    webcam model only (the Sol calibrations have their own folder). When it
+    holds no webcam model, Start asks whether to use the default model.
+
+------------------------------------------------------------------------------
+ 7. REPLAYER  (replayer)
+------------------------------------------------------------------------------
+  - Opens accuracy-test and calibration sessions in their own window, with
+    a check of every point against the saved raw data.
+  - Batch QC export: one picture per session and qc_summary.csv.
+  - A session whose videos were not finished (program closed by force,
+    power cut) now opens: the replayer repairs the videos by itself the
+    first time (10-30 s per video, a progress window shows) and says so.
+    The session folder is not changed. Damaged accuracy / calibration files
+    no longer close the replayer.
+  - Fixed: the replayer closed when the mouse moved over the timeline.
+
+------------------------------------------------------------------------------
+ NOTES
+------------------------------------------------------------------------------
+- Settings saved by the 2026-08-27 build carry over. Make new Sol
+  calibrations with this build: the old ones were saved under the old free
+  User Name and are generally not found for the new subject codes.
+- Before the first collection, run one practice session per condition with
+  the glasses to check the new start screen, the auto-advance and the
+  "Saving videos" wait.
+- Keep the Chronus phone app up to date (this build's Sol SDK needs Chronus
+  2.2.1 or newer, unchanged from the previous build).
+==============================================================================

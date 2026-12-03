@@ -51,6 +51,7 @@ PLAN = {
 # User-facing documentation, gathered into dist\manual\ so the professor has one
 # place to read how to use each program (the .exe folders stay clean).
 MANUAL_DOCS = [
+    os.path.join("doc", "20261204_release_note.txt"),
     os.path.join("doc", "20260827_release_note.txt"),
     os.path.join("doc", "20260823_release_note.txt"),
     os.path.join("doc", "20260810_release_note.txt"),
@@ -61,6 +62,7 @@ MANUAL_DOCS = [
     os.path.join("doc", "VA_center_opt.md"),
     os.path.join("doc", "calibration.md"),
     os.path.join("doc", "replayer.md"),
+    os.path.join("doc", "session_bundle.md"),   # the output files; VA_center_opt.md and calibration.md link it
 ]
 
 LAUNCHER = """@echo off
