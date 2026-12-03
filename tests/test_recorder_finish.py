@@ -169,3 +169,28 @@ def test_a_finished_video_is_only_counted_not_copied(tmp_path, capsys):
     assert rv.main([rec.session_dir]) == 0
     assert "webcam_video.mp4: finished, 8 frames; webcam_video_timestamp.csv: 8 rows" in capsys.readouterr().out
     assert not (tmp_path / (Path(rec.session_dir).name + "_recovered")).exists()
+
+
+def test_close_calls_on_wait_while_the_encoder_is_still_writing(tmp_path, monkeypatch):
+    """The flows pass saving_videos_notice() so the windows keep answering while the videos are
+    finished; a slow encoder must get on_wait calls, and the practice recorder must accept it."""
+    real_writer = cv2.VideoWriter
+
+    class SlowWriter:
+        def __init__(self, *a, **k):
+            self._w = real_writer(*a, **k)
+
+        def write(self, f):
+            time.sleep(0.25)
+            return self._w.write(f)
+
+        def release(self):
+            self._w.release()
+
+    monkeypatch.setattr(rec_mod.cv2, "VideoWriter", SlowWriter)
+    rec = record(tmp_path, 6)
+    calls = []
+    rec.close(on_wait=lambda: calls.append(1))
+    assert frames_in(Path(rec.session_dir) / "webcam_video.mp4") == 6
+    assert len(calls) >= 5                     # about 10 a second during ~1.5 s of writing
+    rec_mod.DummyRecorder().close(on_wait=lambda: None)
