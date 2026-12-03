@@ -13,6 +13,7 @@ line) and the replayer's Calibration / Accuracy mode (ntuh/replayer/session_qc.p
 in ntuh/ (tools/ is left out of the exe builds).
 """
 import csv
+import io
 import json
 import math
 from pathlib import Path
@@ -24,8 +25,18 @@ SNAPSHOT = "calib_profile_snapshot.json"
 
 
 def _read(path):
-    with open(path, newline="", encoding="utf-8") as f:
-        return list(csv.DictReader(f))
+    """The rows of a CSV as dicts. A session killed while writing (Task Manager, power loss) can end
+    in a row cut short, or in NUL bytes: such a row (fewer fields than the header) is left out, not
+    raised on, so the rest of the session can still be checked and shown."""
+    with open(path, newline="", encoding="utf-8", errors="replace") as f:
+        text = f.read().replace("\x00", "")
+    rows = []
+    for r in csv.DictReader(io.StringIO(text)):
+        if None in r.values():
+            continue
+        r.pop(None, None)
+        rows.append(r)
+    return rows
 
 
 def _xy(row, prefix):

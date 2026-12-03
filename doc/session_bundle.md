@@ -416,6 +416,12 @@ The frame size is not in an unfinished file: screen from `screen_meta.json`, Sol
 Move the `_recovered` folder out of `VA_output/` / `VF_output/` once checked: it is not a session.
 The tool needs the repository and its Python environment; it is not in the release zip.
 
+*replayer 1.3.1.* The replayer does the same by itself when it opens such a session (the method is
+in `ntuh/recording/video_recovery.py`, shared with the tool): it uses a copy the tool already made in
+`<session folder>_recovered/`, or makes one in `%LOCALAPPDATA%\NTUH_EyeTracking\replayer_repaired_videos\`
+of that computer, never in or next to the session folder, and says which videos it repaired. With
+no playable video at all the session opens from its timestamp CSVs, with the gaze data and trials.
+
 ## Rescoring
 
 *1.9.0.* When a software fix changes how a result is computed, sessions already collected are scored

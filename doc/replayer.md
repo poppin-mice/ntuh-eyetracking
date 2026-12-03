@@ -134,10 +134,15 @@ An accuracy-test folder (`accuracy_test/...`) or a Sol 2D calibration folder
 - **Per-point table:** each point's logged values next to the same values recomputed from the
   raw samples by the program's own code. Accuracy test: the raw and corrected centroid
   (`points.csv` and `accuracy_data.csv`) from the 30 render-frame samples `collect_end` lists.
-  Calibration run: `est` (steadiest second, from the logged SDK samples) and `used` (= `est`
-  through the logged homography). A red row differs by more than 0.01 px or cannot be
-  recomputed (a `legacy_30frame_mean` point: its render-frame samples are not logged). Click a
-  row to go to that point.
+  Calibration run: `est` (from the logged SDK samples: the steadiest second under SPACE, or, under
+  auto-advance, `stable_dwell_median`, the median of the valid samples between
+  `window_start_sdk_ms` and `window_end_sdk_ms`; *1.3.1*) and `used` (= `est` through the logged
+  homography). A red row differs by more than 0.01 px or cannot be recomputed (a
+  `legacy_30frame_mean` point: its render-frame samples are not logged). Click a row to go to that
+  point.
+- *1.3.1.* A session killed while it wrote (Task Manager, power loss) can end in a cut-off row or
+  in NUL bytes: those rows are left out and the rest of the session opens. A session that still
+  cannot be shown gives a message instead of closing the replayer.
 - No scene-video panel yet: no session writes `sol_video.mp4` (Tier 2). A label says so when the
   file is there.
 
@@ -157,6 +162,7 @@ below the first folder gets `<session_id>.png` (its window at the end of the ses
 | `h_state_mix` | Share of the samples per homography state, e.g. `LIVE:0.950;CACHED:0.050` |
 | `validity_pct` | Valid samples in % (gaze_2d valid and both eyes NORMAL) |
 | `drift` | Empty: no drift check is logged yet (LOGGING_SPEC 9) |
+| `error` | *1.3.1.* Why a session could not be read (fully); empty when it was. A session that fails does not stop the export |
 
 ## Troubleshooting
 
@@ -166,3 +172,4 @@ below the first folder gets `<session_id>.png` (its window at the end of the ses
 | Gaze overlay offset | Make sure `screen_meta.json` is in the session folder (newer recordings include it) |
 | Videos out of sync | Check that timestamp CSV files exist alongside videos |
 | "File not found" error | Browse to the correct VA_output session folder |
+| "Repairing videos" when a session opens | *1.3.1.* The recording of that session did not finish normally (the program was closed by force or the power went off), so its videos had no index. The replayer makes playable copies by itself (about 10-30 s per video, the first time only) and says what it repaired. The copies go to `%LOCALAPPDATA%\NTUH_EyeTracking\replayer_repaired_videos\` on this computer; the session folder is not changed. Frames after the last timestamp row have no time and are not shown. A video that cannot be repaired is left out, and the session still opens with its gaze data and trials. |

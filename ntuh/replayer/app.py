@@ -251,7 +251,14 @@ class ReplayerApp(QMainWindow):
         if session_qc.session_mode(d):      # accuracy test / Sol calibration: own window, read-only
             from ntuh.replayer.acc_cal_view import AccCalWindow
             self._acc_cal_windows = [w for w in getattr(self, "_acc_cal_windows", []) if w.isVisible()]
-            self._acc_cal_windows.append(AccCalWindow(d))
+            try:
+                self._acc_cal_windows.append(AccCalWindow(d))
+            except Exception as e:          # an exception out of a Qt slot would end the replayer
+                from PyQt6.QtWidgets import QMessageBox
+                QMessageBox.warning(self, "Open Session", f"{os.path.basename(d)} could not be shown:\n"
+                                                          f"{type(e).__name__}: {e}")
+                self._status_label.setText(f"Not opened: {os.path.basename(d)}")
+                return
             self._acc_cal_windows[-1].show()
             self._status_label.setText(f"Opened as Calibration / Accuracy session: {os.path.basename(d)}")
             return
@@ -303,8 +310,8 @@ class ReplayerApp(QMainWindow):
             return
         try:
             summary, pngs = session_qc.export_all(root, out, render_png)
-        except (OSError, ValueError) as e:
-            QMessageBox.warning(self, "Batch QC export", str(e))
+        except Exception as e:
+            QMessageBox.warning(self, "Batch QC export", f"{type(e).__name__}: {e}")
             return
         QMessageBox.information(self, "Batch QC export", f"{len(pngs)} session(s) exported:\n{summary}")
 

@@ -323,7 +323,7 @@ def test_batch_export_writes_qc_summary_outside_the_sessions(data_root, tmp_path
     rows = car_read(summary)
     assert list(rows[0]) == qc.QC_COLUMNS == [
         "session_id", "session_kind", "subject", "condition", "our_calib_expected", "our_calib_loaded",
-        "gate", "n_points", "aborted", "h_state_mix", "validity_pct", "drift"]
+        "gate", "n_points", "aborted", "h_state_mix", "validity_pct", "drift", "error"]
     acc_row, cal_row = rows
     assert (acc_row["session_kind"], acc_row["subject"], acc_row["condition"]) == ("accuracy_test", "s01", "C3")
     assert (acc_row["our_calib_expected"], acc_row["our_calib_loaded"], acc_row["gate"]) == ("1", "1", "ok")
@@ -402,3 +402,39 @@ def test_open_session_routes_by_kind_and_va_is_unchanged(acc, tmp_path, qapp, mo
     for w in win._acc_cal_windows:
         w.close()
     win.close()
+
+
+def test_a_session_killed_mid_write_still_loads_and_exports(data_root, tmp_path):
+    """Task Manager or a power loss: the last row of sol_gaze_data.csv is cut short, or
+    homography_log.csv ends in NUL bytes. The replayer must open the rest, not end."""
+    import shutil
+    for f in qc.find_sessions(data_root):
+        dst = tmp_path / "copy" / f.name
+        shutil.copytree(f, dst)
+        for name, tail in (("sol_gaze_data.csv", b"1793349624786,1,85"), ("homography_log.csv", bytes(64))):
+            if (dst / name).is_file():
+                with open(dst / name, "ab") as fh:
+                    fh.write(tail)
+    for f in qc.find_sessions(tmp_path / "copy"):
+        s = qc.load(f)
+        assert len(s["t"]) > 0 and s["load_error"] is None
+    summary, _ = qc.export_all(tmp_path / "copy", tmp_path / "out")
+    assert all(r["session_id"] and not r["error"] for r in car_read(summary))
+
+
+def test_an_auto_advance_calibration_point_is_recomputed_too(cal, tmp_path):
+    """Auto-advance (the default since 1.18.0) writes estimator stable_dwell_median: the median raw
+    gaze_2d of the valid samples of the window. The fixture's window is such a window, so the same
+    rows relabelled must still check ok, and a changed estimate must still be flagged."""
+    copy = tmp_path / cal.name
+    shutil.copytree(cal, copy)
+    rows = car_read(copy / "calib_points.csv")
+    for r in rows:
+        r["estimator"] = "stable_dwell_median"
+    with open(copy / "calib_points.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+    assert [r[-1] for r in qc.point_table(qc.load(copy))["rows"]] == ["ok"] * 3
+    edit_csv(copy / "calib_points.csv", 1, "est_x", 0.05)
+    assert qc.point_table(qc.load(copy))["flags"] == [False, True, False]
