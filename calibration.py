@@ -245,7 +245,7 @@ class CalibGUI(tk.Tk):
         grp_p = ttk.LabelFrame(outer, text="Participant & Camera")
         grp_p.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         grp_p.columnconfigure(1, weight=1)
-        ttk.Label(grp_p, text="User name:").grid(row=0, column=0, sticky="w", **pad)
+        ttk.Label(grp_p, text="Participant code:").grid(row=0, column=0, sticky="w", **pad)
         ttk.Entry(grp_p, textvariable=self.user).grid(row=0, column=1, sticky="ew", **pad)
         ttk.Label(grp_p, text="Camera:").grid(row=1, column=0, sticky="w", **pad)
         cam_row = ttk.Frame(grp_p)
@@ -711,10 +711,21 @@ class CalibGUI(tk.Tk):
             print(f"[Calib settings] Failed to load: {e}")
 
     def _start(self):
+        # A code only (1.5.1): the field names the profile folder and goes into the session record,
+        # so a real name typed here would be stored in several places. "anonymous" = the default.
+        from ntuh.common.identity import subject_code_error
+        user = self.user.get().strip()
+        err = None if user == "anonymous" else subject_code_error(user)
+        if err:
+            messagebox.showerror(
+                "Participant code / 受試者代碼",
+                f"{err}\n\n請輸入受試者代碼（例如 s01），不要輸入姓名；預設模型請用 anonymous。\n"
+                f"Enter the participant code (e.g. s01), never a name; 'anonymous' for the default model.")
+            return
         mon = self._selected_screen()
         px = self._safe_int(self.cali_img_px, 100)   # already <= cap, see _sync_img_size
         self.cfg = {
-            "user": self.user.get().strip(),
+            "user": user,
             "pts":  int(self.pts.get()),
             "cali_img_path": self.cali_img_path.get().strip(),
             "cali_img_size": (px, px),
