@@ -11,6 +11,8 @@ import os
 
 import numpy as np
 
+from ntuh.sol.stability import DWELL_COLUMNS
+
 
 def px_per_cm_of(screen_w_px, screen_width_cm):
     return screen_w_px / float(screen_width_cm) if screen_width_cm else 0.0
@@ -229,7 +231,8 @@ POINT_EXTRA_COLUMNS = ["target_idx", "repeat_idx", "collect_start_ms", "collect_
                        "raw_median_x", "raw_median_y", "corr_median_x", "corr_median_y",
                        "err_raw_median_deg", "err_corr_median_deg",
                        "raw_valid_median_x", "raw_valid_median_y", "corr_valid_median_x",
-                       "corr_valid_median_y", "err_raw_valid_median_deg", "err_corr_valid_median_deg"]
+                       "corr_valid_median_y", "err_raw_valid_median_deg", "err_corr_valid_median_deg",
+                       *DWELL_COLUMNS]          # 1.18.0: auto-advance, empty under SPACE
 POINT_COLUMNS = ACCURACY_DATA_COLUMNS + POINT_EXTRA_COLUMNS
 # trial_events.csv as the VA recorder writes it, so the current replayer timeline shows the points.
 TRIAL_EVENT_COLUMNS = ["trial_number", "cpd", "side", "start_timestamp", "end_timestamp", "result",
@@ -266,6 +269,20 @@ def point_extras(target_idx, target, window, n_render, collect_start_ms, collect
             out[f"err_{key}{tag}_median_deg"] = "" if mx is None else px_to_deg(
                 float(np.hypot(mx - target["x"], my - target["y"])), view_dist_cm, screen_w, screen_width_cm)
     return out
+
+
+def auto_point(target_idx, target, dwell, raw_render, corr_render, collect_start_ms, collect_end_ms,
+               view_dist_cm, screen_w, screen_width_cm, n_legacy=30):
+    """A point decided by auto-advance (stability.Dwell, fed the SolStreams.samples() tuples):
+    (record, points.csv row). The record (accuracy_data.csv, the report) is the legacy estimate of
+    the last n_legacy render-frame samples before the decision, so R3 still recomputes it. The
+    extras (sample counts, h_state_mix, the medians) are over the Dwell window: the stable second,
+    or when insufficient the steadiest second (none: counts 0, medians empty); then DWELL_COLUMNS."""
+    raw, corr = raw_render[-n_legacy:], corr_render[-n_legacy:]
+    rec = compute_point_record(target, raw, corr, view_dist_cm, screen_w, screen_width_cm)
+    ex = point_extras(target_idx, target, (dwell.window or {}).get("items", []), len(corr),
+                      collect_start_ms, collect_end_ms, view_dist_cm, screen_w, screen_width_cm)
+    return rec, {**rec, **ex, **dwell.columns()}
 
 
 def trial_event_row(order_idx, target, start_ms, end_ms, result):
