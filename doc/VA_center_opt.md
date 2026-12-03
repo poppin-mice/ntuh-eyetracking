@@ -130,7 +130,10 @@ With the webcam as Evaluation Source the same rule applies, and a frame without 
 "no gaze". **The webcam gives a gaze point in every frame, also while the eyes are closed**, so
 with the webcam the rule cannot tell closed eyes from looking at the target.
 
-A trial ends as FAIL when the Stimulus Duration is over and no hold is in progress.
+A trial ends as FAIL when the Stimulus Duration is over and no hold is in progress. A hold in
+progress then gets at most one Pass Duration more, so a trial never runs longer than Stimulus
+Duration + Pass Duration; a hold still open then is a FAIL (*1.19.2*; in 1.10.0 - 1.19.1 a hold that
+kept pausing on alternating valid and invalid samples could keep a trial open without limit).
 
 > **Versions before 1.10.0 passed trials this rule does not.** They took the last mapped gaze point
 > every frame, whether or not the sample was valid, and kept using it when no new sample arrived, so

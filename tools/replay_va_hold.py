@@ -29,7 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ntuh.vavf.hold_tracker import (  # noqa: E402  (pure, stdlib only)
-    DEFAULT_BLINK_GRACE_S, DEFAULT_MAX_SAMPLE_AGE_S, GazeSample, HoldTracker)
+    DEFAULT_BLINK_GRACE_S, DEFAULT_MAX_SAMPLE_AGE_S, GazeSample, HoldTracker, trial_over)
 
 STEP_S = 1 / 60.0       # the test evaluates the hold once per rendered frame, at most 60 a second
 
@@ -77,7 +77,7 @@ def replay_session(folder, pass_dur=2.0, stim_dur=5.0, max_age=DEFAULT_MAX_SAMPL
                 i += 1
             if tracker.update(now, newest):
                 break
-            if now - start > stim_dur and not tracker.in_progress:
+            if trial_over(now - start, stim_dur, pass_dur, tracker.in_progress):
                 verdict = "FAIL"
                 break
             now += STEP_S
