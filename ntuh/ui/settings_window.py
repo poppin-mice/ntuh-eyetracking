@@ -25,6 +25,7 @@ from gazefollower.camera import WebCamCamera
 
 from ntuh.recording.recorder import Recorder
 from ntuh.recording import session_bundle
+from ntuh.ui import target_sprite
 from ntuh.common.app_env import APP_DIR, LAST_SETTINGS_FILE
 from ntuh.common.optics import px_to_cm, screen_width_deg_from_cm
 from ntuh.version import get_version
@@ -38,7 +39,7 @@ from ntuh.ui.face_overlay import (
 )
 from ntuh.ui.widgets import Camera, ScrollableFrame
 from ntuh.ui.calib_status import draw_calib_status
-from ntuh.sol import calib_gate
+from ntuh.sol import calib_gate, stability
 from ntuh.common import identity
 from ntuh.sol import offset_choice
 from ntuh.sol import sol2d_profiles
@@ -255,13 +256,26 @@ class SettingsWindow(tk.Tk):
 
         # [NEW] Sol Offset Calibration Vars
         self.sol_offset_target_img_var = tk.StringVar(value="stimulus_images/ball.jpg")
-        self.sol_offset_target_size_var = tk.StringVar(value="100")
+        # Target picture (target_sprite.py): size in degrees and the centre dot are shared with the
+        # accuracy test, whose picture is acc_target_img_var ("" = the ring, as before 1.19.0).
+        self.sol_offset_target_deg_var = tk.StringVar(value="2.5")
+        self.target_center_dot_var = tk.BooleanVar(value=False)
+        self.acc_target_img_var = tk.StringVar(value="")
         self.sol_offset_num_points_var = tk.StringVar(value="5")
         # Offset space: screen-space (after homography, drift-free) vs camera-space (legacy);
         # selectable so the two can be compared with the accuracy test.
         self.sol_offset_mode_var = tk.StringVar(value="Screen-space (recommended)")
         self.sol_offset_user_screen_var = tk.StringVar(value="0")
         self.sol_offset_tester_screen_var = tk.StringVar(value="1")
+        # Per calibration point: how long to collect, and how the point is estimated (stability.py)
+        self.calib_collect_s_var = tk.StringVar(value="3.0")
+        self.calib_point_estimator_var = tk.StringVar(value=stability.STEADIEST)
+        # Per point auto-advance (stability.Dwell), shared by the calibration and the accuracy test
+        self.calib_point_advance_var = tk.StringVar(value="auto")
+        self.acc_point_advance_var = tk.StringVar(value="auto")
+        self.point_stable_s_var = tk.StringVar(value=str(stability.STABLE_S))
+        self.point_max_dwell_s_var = tk.StringVar(value=str(stability.MAX_DWELL_S))
+        self.point_threshold_deg_var = tk.StringVar(value=str(stability.THRESHOLD_DEG))
 
         self.cfg = None
 
@@ -1016,6 +1030,17 @@ class SettingsWindow(tk.Tk):
         self.btn_sol_accuracy_test.grid(row=2, column=2, **pad)
 
         ttk.Label(grp_preview, text="Press Q or ESC to exit preview", font=self.f_hint, foreground="gray").grid(row=3, column=0, columnspan=4, sticky="w", **pad)
+        ttk.Label(grp_preview, text="Accuracy Test Advance:", font=self.f_body).grid(row=4, column=0, sticky="w", **pad)
+        ttk.Combobox(grp_preview, textvariable=self.acc_point_advance_var, values=["auto", "space"], state="readonly",
+                     width=10).grid(row=4, column=1, sticky="w", **pad)
+        ttk.Label(grp_preview, text="auto: next point after enough stable gaze (Sol Calib tab settings); space: operator",
+                  font=self.f_hint, foreground="gray").grid(row=4, column=2, columnspan=2, sticky="w", **pad)
+        ttk.Label(grp_preview, text="Accuracy Target Image:", font=self.f_body).grid(row=5, column=0, sticky="w", **pad)
+        ttk.Entry(grp_preview, textvariable=self.acc_target_img_var, width=40).grid(row=5, column=1, columnspan=2, sticky="w", **pad)
+        ttk.Button(grp_preview, text="Browse...", command=lambda: (p := filedialog.askopenfilename(
+            parent=self, filetypes=target_sprite.FILETYPES)) and self.acc_target_img_var.set(p)).grid(row=5, column=3, **pad)
+        ttk.Label(grp_preview, text="empty = the ring; PNG/JPG/GIF: size and centre dot on the Sol Calib tab",
+                  font=self.f_hint, foreground="gray").grid(row=6, column=0, columnspan=4, sticky="w", **pad)
 
     def build_sol_offset_tab(self, parent, l_font, e_font):
         """Build the Sol Offset Calibration tab (2D offset calibration)."""
@@ -1031,14 +1056,17 @@ class SettingsWindow(tk.Tk):
         ttk.Entry(img_frame, textvariable=self.sol_offset_target_img_var, font=e_font, width=40).pack(side="left")
 
         def _browse_target_img():
-            p = filedialog.askopenfilename(parent=self, filetypes=[("Images", "*.png;*.jpg;*.jpeg;*.bmp"), ("All", "*.*")])
+            p = filedialog.askopenfilename(parent=self, filetypes=target_sprite.FILETYPES)
             if p:
                 self.sol_offset_target_img_var.set(p)
                 print(f"[Offset Cal] Selected target image: {p}")
         ttk.Button(img_frame, text="Browse...", command=_browse_target_img).pack(side="left", padx=5)
+        ttk.Label(img_frame, text="PNG/JPG/GIF; empty = ring", font=self.f_hint, foreground="gray").pack(side="left")
 
-        ttk.Label(grp_target, text="Target Size (px):", font=l_font).grid(row=1, column=0, sticky="w", **pad)
-        ttk.Spinbox(grp_target, textvariable=self.sol_offset_target_size_var, from_=50, to=500, increment=10, width=10).grid(row=1, column=1, sticky="w", **pad)
+        ttk.Label(grp_target, text="Target Size (deg):", font=l_font).grid(row=1, column=0, sticky="w", **pad)
+        ttk.Spinbox(grp_target, textvariable=self.sol_offset_target_deg_var, from_=0.5, to=10.0, increment=0.5, width=10).grid(row=1, column=1, sticky="w", **pad)
+        ttk.Checkbutton(grp_target, text="Centre dot (pictures; also the accuracy test)",
+                        variable=self.target_center_dot_var).grid(row=1, column=2, sticky="w", **pad)
 
         ttk.Label(grp_target, text="Calibration Points:", font=l_font).grid(row=2, column=0, sticky="w", **pad)
         ttk.Combobox(grp_target, textvariable=self.sol_offset_num_points_var, values=["1", "3", "5", "9"], state="readonly", width=10).grid(row=2, column=1, sticky="w", **pad)
@@ -1047,6 +1075,29 @@ class SettingsWindow(tk.Tk):
         ttk.Combobox(grp_target, textvariable=self.sol_offset_mode_var,
                      values=["Screen-space (recommended)", "Camera-space (legacy)"],
                      state="readonly", width=26).grid(row=3, column=1, columnspan=2, sticky="w", **pad)
+
+        ttk.Label(grp_target, text="Collect per Point (s):", font=l_font).grid(row=4, column=0, sticky="w", **pad)
+        ttk.Spinbox(grp_target, textvariable=self.calib_collect_s_var, from_=1.0, to=10.0, increment=0.5,
+                    width=10).grid(row=4, column=1, sticky="w", **pad)
+        ttk.Label(grp_target, text="Point Estimate:", font=l_font).grid(row=5, column=0, sticky="w", **pad)
+        ttk.Combobox(grp_target, textvariable=self.calib_point_estimator_var, values=list(stability.ESTIMATORS),
+                     state="readonly", width=26).grid(row=5, column=1, columnspan=2, sticky="w", **pad)
+        # Auto-advance (stability.Dwell): Point Advance is the calibration's; the three values below
+        # also drive the accuracy test (its Advance is next to the Accuracy Test button).
+        ttk.Label(grp_target, text="Point Advance:", font=l_font).grid(row=6, column=0, sticky="w", **pad)
+        ttk.Combobox(grp_target, textvariable=self.calib_point_advance_var, values=["auto", "space"],
+                     state="readonly", width=10).grid(row=6, column=1, sticky="w", **pad)
+        for _row, (_text, _var, _lo, _hi, _inc) in enumerate((
+                ("Stable per Point (s):", self.point_stable_s_var, 0.5, 5.0, 0.1),
+                ("Max per Point (s):", self.point_max_dwell_s_var, 1.0, 30.0, 0.5),
+                ("Stable Spread (deg):", self.point_threshold_deg_var, 0.1, 10.0, 0.1)), start=7):
+            ttk.Label(grp_target, text=_text, font=l_font).grid(row=_row, column=0, sticky="w", **pad)
+            ttk.Spinbox(grp_target, textvariable=_var, from_=_lo, to=_hi, increment=_inc,
+                        width=10).grid(row=_row, column=1, sticky="w", **pad)
+        ttk.Label(grp_target, text="auto (calibration and accuracy test): a point ends after 'Stable per Point' of "
+                  "gaze within 'Stable Spread',\nor after 'Max per Point' (marked insufficient). R = redo the point, "
+                  "S = skip it. Collect per Point and Point Estimate apply to space only.",
+                  font=self.f_hint, foreground="gray", justify="left").grid(row=10, column=0, columnspan=3, sticky="w", **pad)
 
         # Display Settings moved to the General tab (Screen & Viewing): the same two monitors are
         # used by the VA/VF test and the accuracy test, not only by Sol calib.
@@ -1104,12 +1155,13 @@ class SettingsWindow(tk.Tk):
         instr_text = """1. Connect Sol glasses in 'Sol Settings' tab.
 2. Select a target image above.
 3. Click 'Start Calibration' - target appears on user screen.
-4. Have user look at each target. Press SPACE when gaze is stable.
+4. Have user look at each target. Point Advance auto: the next target follows once the gaze is
+   stable (R = redo, S = skip); space: press SPACE when gaze is stable.
 5. Repeat for all calibration points.
 
 • 2D Method: Uses IDW/constant offset for position-dependent correction.
 
-Controls: SPACE = Record point, Q = Cancel"""
+Controls: SPACE = Record point (space), R = Redo, S = Skip (auto), Q = Cancel"""
 
         ttk.Label(grp_instr, text=instr_text, font=self.f_body, justify="left").pack(anchor="w", **pad)
 
@@ -1253,21 +1305,8 @@ Controls: SPACE = Record point, Q = Cancel"""
 
         target_img_path = self.sol_offset_target_img_var.get().strip()
         print(f"[2D Offset Cal] Target image path: {target_img_path}")
-        print(f"[2D Offset Cal] Path exists: {os.path.exists(target_img_path)}")
-
-        if not target_img_path or not os.path.exists(target_img_path):
-            messagebox.showerror("Error", f"Please select a valid target image.\nPath: {target_img_path}")
-            return
-
-        # Try to load the image to verify it's readable
-        test_img = cv2.imread(target_img_path)
-        if test_img is None:
-            # Try with Unicode path handling
-            test_img = cv2.imdecode(np.fromfile(target_img_path, dtype=np.uint8), cv2.IMREAD_COLOR)
-        print(f"[2D Offset Cal] cv2.imread result: {'OK' if test_img is not None else 'FAILED'}")
-        if test_img is None:
-            messagebox.showerror("Error", f"Failed to load target image with OpenCV.\nPath: {target_img_path}\nCheck if file is a valid image.")
-            return
+        # Empty = the ring; a missing or unreadable file falls back to the ring with a warning
+        # event (target_sprite.load in the run below).
 
         if self.sol_cam_params is None:
             messagebox.showerror("Error", "Sol camera parameters not available.")
@@ -1311,7 +1350,9 @@ Controls: SPACE = Record point, Q = Cancel"""
         marker_container_size = sol_cfg_for_assets['marker_pattern_size'] + 30
 
         # Create calibrator
-        target_size = self.safe_get_int(self.sol_offset_target_size_var, 100)
+        target_size = target_sprite.size_px(self.safe_get_float(self.sol_offset_target_deg_var, 2.5),
+                                            self.safe_get_float(self.view_dist_cm_var, 60.0), screen_w,
+                                            self.safe_get_float(self.scr_width_cm_var, 53.0))
         num_points = self.safe_get_int(self.sol_offset_num_points_var, 5)
 
         # Offset space chosen in the Sol Calib tab. Screen-space (default) applies the correction
@@ -1336,10 +1377,6 @@ Controls: SPACE = Record point, Q = Cancel"""
             num_points=num_points
         )
         calibrator.set_safe_positions(safe_positions)
-
-        if calibrator.target_image is None:
-            messagebox.showerror("Error", "Failed to load target image.")
-            return
 
         # Set flag to prevent queue flushing
         self.in_sol_offset_calibration = True
@@ -1442,10 +1479,25 @@ Controls: SPACE = Record point, Q = Cancel"""
         target_pos_camera = None
 
         # Multi-sample collection (like GazeFollower's 45 frames per point)
-        SAMPLES_TO_COLLECT = 30  # Collect 30 samples (~1 second at 30fps)
+        SAMPLES_TO_COLLECT = 30  # at least 30 render-frame samples (legacy_30frame_mean) ...
+        collect_s = max(self.safe_get_float(self.calib_collect_s_var, 3.0), 0.0)   # ... and this long
+        estimator = self.calib_point_estimator_var.get()
+        if estimator not in stability.ESTIMATORS:
+            estimator = stability.STEADIEST
+        # Auto-advance (default): a point starts when the homography is good and ends by
+        # stability.Dwell; "space": SPACE starts it and it collects collect_s (the two lines above).
+        auto = self.calib_point_advance_var.get() != "space"
+        dwell_cfg = {"threshold_deg": self.safe_get_float(self.point_threshold_deg_var, stability.THRESHOLD_DEG),
+                     "stable_s": self.safe_get_float(self.point_stable_s_var, stability.STABLE_S),
+                     "max_dwell_s": self.safe_get_float(self.point_max_dwell_s_var, stability.MAX_DWELL_S)}
+        dwell = None
         collecting_samples = False
         collected_gaze_samples = []
+        collected_sdk = []          # every SDK sample of the point: (sdk ms, x, y, valid)
         collection_start_time = 0
+        point_note = ""             # why the last point was not accepted
+        scene_stale = True          # until the first scene frame (computed further down each frame)
+        logged_strict = None        # strict validity of the last homography_log row
 
         # Minimum frames to wait for stable homography
         MIN_FRAMES_FOR_HOMOGRAPHY = 100
@@ -1458,21 +1510,16 @@ Controls: SPACE = Record point, Q = Cancel"""
         last_scene_t = None
         SCENE_STALE_S = 2.0
 
-        # Load target image for pygame display
-        target_surface = None
-        try:
-            if calibrator.target_image_display is not None:
-                target_cv = calibrator.target_image_display.copy()
-                target_cv = cv2.cvtColor(target_cv, cv2.COLOR_BGR2RGB)
-                target_surface = pygame.image.frombuffer(target_cv.tobytes(), target_cv.shape[1::-1], "RGB")
-                print(f"[2D Cal] Target surface created: {calibrator.target_display_size}x{calibrator.target_display_size}")
-        except Exception as e:
-            print(f"[2D Cal] Failed to create target surface: {e}")
+        # The target (ring, picture or GIF), every frame decoded before the loop (target_sprite.py)
+        target = target_sprite.load(calibrator.target_image_path, calibrator.target_display_size,
+                                    self.target_center_dot_var.get())
+        calibrator.target_image_path = target.path or ""    # the profile names what was shown
 
         # Focus-independent key detection via Win32 API
         # Allows SPACE/Q to work even when the OpenCV tester window has focus
         _prev_space_down = False
         _prev_q_down = False
+        _prev_r_down = _prev_s_down = False
         try:
             _user32_key = ctypes.windll.user32
         except Exception:
@@ -1500,21 +1547,28 @@ Controls: SPACE = Record point, Q = Cancel"""
                      "pose_smooth": self.safe_get_float(self.sol_pose_smooth_var, 0.1), "eval_source": "Sol"},
             protocol_params={"offset_mode": calibrator.offset_mode, "n_points_planned": len(calibrator.positions),
                              "samples_per_point_render_frames": SAMPLES_TO_COLLECT,
-                             "target_display_size_px": calibrator.target_display_size},
+                             "calib_collect_s": collect_s, "calib_point_estimator": estimator,
+                             "target_display_size_px": calibrator.target_display_size,
+                             "point_advance": "auto" if auto else "space", **dwell_cfg},
             config=self._collect_gui_values())
+        target.note(bundle, self.safe_get_float(self.sol_offset_target_deg_var, 2.5))
+        # Bundle v2: every SDK sample and every homography of the run (doc/session_bundle.md).
+        from ntuh.recording import replay_streams
+        from ntuh.sol import sol_ipc
+        from ntuh.sol.accuracy_test import px_to_deg
+        streams = replay_streams.SolStreams(bundle.folder, None)
         shown_points = []           # per point shown: name, target and the statistics of its samples
         collected_gaze_valid = []   # gaze_2d validity of each collected sample
         abort_key = None            # "q" / "window_close" when the operator cancelled
         # The per-point record (calib_points.csv, and the profile's per_point). LOO errors in
         # degrees only in screen mode, where px are screen px.
-        from ntuh.sol.accuracy_test import px_to_deg
         to_deg = ((lambda px: px_to_deg(px, view_dist_cm, screen_w, screen_width_cm))
                   if calibrator.offset_mode == OFFSET_MODE_SCREEN else None)
         point_rows = None
 
         try:
             while running and not calibrator.calibration_complete:
-                space_pressed = False
+                space_pressed = retry_pressed = skip_pressed = False
 
                 # Handle events from pygame (works when user screen has focus)
                 for ev in pygame.event.get():
@@ -1527,6 +1581,9 @@ Controls: SPACE = Record point, Q = Cancel"""
                             abort_key = abort_key or "q"
                         elif ev.key == pygame.K_SPACE:
                             space_pressed = True
+                        elif _user32_key is None:   # R / S once only: the async poll below has them
+                            retry_pressed = retry_pressed or ev.key == pygame.K_r
+                            skip_pressed = skip_pressed or ev.key == pygame.K_s
 
                 # Focus-independent key detection via Win32 GetAsyncKeyState
                 # Detects key presses regardless of which window has focus
@@ -1540,36 +1597,122 @@ Controls: SPACE = Record point, Q = Cancel"""
                         abort_key = abort_key or "q"
                     _prev_space_down = space_down
                     _prev_q_down = q_down
+                    r_down = bool(_user32_key.GetAsyncKeyState(0x52) & 0x8000)
+                    s_down = bool(_user32_key.GetAsyncKeyState(0x53) & 0x8000)
+                    retry_pressed, skip_pressed = r_down and not _prev_r_down, s_down and not _prev_s_down
+                    _prev_r_down, _prev_s_down = r_down, s_down
+
+                # Auto-advance: a point starts once the homography is good (again after R)
+                if (auto and running and not collecting_samples and homography_good and not scene_stale
+                        and H_screen_to_image is not None):
+                    collecting_samples = True
+                    collected_gaze_samples, collected_gaze_valid, collected_sdk, point_note = [], [], [], ""
+                    collection_start_time = time.time()
+                    dwell = stability.Dwell(to_deg=lambda px: px_to_deg(px, view_dist_cm, screen_w, screen_width_cm),
+                                            **dwell_cfg)
+                    bundle.event("collect_start", target_idx=len(shown_points),
+                                 target_name=calibrator.get_current_position_name(),
+                                 sdk_ts=streams.last_sdk_ts, mode="auto")
 
                 # Process SPACE press (from any source)
-                if space_pressed and running:
+                if space_pressed and running and not auto:
                     if homography_good and not collecting_samples and H_screen_to_image is not None:
                         collecting_samples = True
                         collected_gaze_samples = []
                         collected_gaze_valid = []
+                        collected_sdk, point_note = [], ""
                         collection_start_time = time.time()
+                        bundle.event("collect_start", target_idx=len(shown_points),
+                                     target_name=calibrator.get_current_position_name(),
+                                     sdk_ts=streams.last_sdk_ts)
                         print(f"[2D Cal] Starting sample collection for point {calibrator.current_point_index + 1}...")
                     elif not homography_good:
                         print(f"[2D Cal] Cannot record - homography not stable yet. Wait for quality check to pass.")
 
-                # Get latest gaze data (drain queue but only use the last one)
-                # Limit to 20 items per frame to prevent long delays when queue builds up
+                # Drain the gaze queue (at most 20 per frame so a backlog cannot stall the loop)
+                drained = []
                 for _ in range(20):
                     try:
-                        gaze = self.sol_gaze_queue.get_nowait()
-                        latest_gaze = gaze
+                        drained.append(self.sol_gaze_queue.get_nowait())
                     except queue.Empty:
                         break
+                if drained:
+                    latest_gaze = drained[-1]
 
-                # If collecting samples, add ONE sample per render frame (30fps)
-                # This ensures collection takes ~1 second regardless of gaze queue rate
+                # Bundle v2: a homography_log row whenever the projector's homography or its strict
+                # validity changes, then every drained sample mapped through it.
+                H_log = sol_projector.get_homography()
+                strict_now = sol_projector.is_homography_valid(strict=True)
+                if (H_log is not None or streams.H is not None) and (
+                        strict_now != logged_strict or not np.array_equal(H_log, streams.H)):
+                    streams.homography(H_log, strict_now, source="inprocess",
+                                       marker_ids=sol_projector.get_detected_marker_ids())
+                    logged_strict = strict_now
+                # (in the shape the Sol child sends: plain eye_status, timestamp = SDK timestamp_ms)
+                sdk = [sol_ipc.reconstruct(d) for d in map(sol_ipc.gaze_to_dict, drained) if d is not None]
+                _n0 = streams.n_samples                      # sample_idx of sdk[0]
+                _logged = streams.samples(sdk, replay_streams.h_state(scene_stale, strict_now, H_log is not None),
+                                          None if last_scene_t is None else time.time() - last_scene_t,
+                                          "collecting" if collecting_samples else "idle", len(shown_points))
+                if collecting_samples:
+                    collected_sdk += [(g.timestamp, g.combined.gaze_2d.x, g.combined.gaze_2d.y,
+                                       replay_streams.sample_valid(g)) for g in sdk]
+                if auto and collecting_samples:     # in raw_screen; items for stability.dwell_estimate
+                    for _s in _logged:
+                        _g = sdk[_s[0] - _n0]
+                        dwell.feed(_g.timestamp, _s[1], _s[3], homography_good and not scene_stale,
+                                   (_g.timestamp, _g.combined.gaze_2d.x, _g.combined.gaze_2d.y, _s[3]))
+
+                # If collecting samples, add ONE sample per render frame (30fps): the legacy estimate
                 if collecting_samples and latest_gaze:
                     g2d = latest_gaze.combined.gaze_2d
                     collected_gaze_samples.append((g2d.x, g2d.y))
                     collected_gaze_valid.append(bool(getattr(g2d, 'validity', False)))
 
-                # Check if we've collected enough samples
-                if collecting_samples and len(collected_gaze_samples) >= SAMPLES_TO_COLLECT:
+                # Collected long enough (calib_collect_s, and at least 30 render frames)? Then the
+                # point estimate; a point without a steady valid second is not accepted: SPACE again.
+                est = None
+                if (not auto and collecting_samples and len(collected_gaze_samples) >= SAMPLES_TO_COLLECT
+                        and time.time() - collection_start_time >= collect_s):
+                    est = stability.point_estimate(estimator, collected_gaze_samples, collected_sdk)
+                    if est is None:
+                        point_note = "NOT STEADY (no 1 s of steady valid gaze) - press SPACE again"
+                        print(f"[2D Cal] Point {calibrator.current_point_index + 1} not accepted: {point_note}")
+                        bundle.event("collect_discard", target_idx=len(shown_points),
+                                     target_name=calibrator.get_current_position_name(),
+                                     reason="no_steady_window", n_sdk_samples=len(collected_sdk),
+                                     n_sdk_valid=sum(s[3] for s in collected_sdk))
+                        collecting_samples = False
+                        collected_gaze_samples = []
+
+                # Auto-advance decided (or R / S): the point is the median gaze_2d of the stable second
+                # (insufficient: of the steadiest second; none: not trained, the next point follows).
+                if auto and collecting_samples and (dwell.state or retry_pressed or skip_pressed):
+                    _key = "point_retry" if retry_pressed else "point_skip" if skip_pressed else None
+                    bundle.event(_key or ("point_auto_advance" if dwell.state == stability.ADVANCE
+                                          else "point_insufficient"),
+                                 target_idx=len(shown_points), target_name=calibrator.get_current_position_name(),
+                                 spread_deg=dwell.spread_deg, **dwell.columns())
+                    est = None if _key else stability.dwell_estimate(dwell)
+                    if est is None and not retry_pressed:   # a calib_points.csv row without a model point
+                        point_target = calibrator.get_current_target_screen_position() or ("", "")
+                        shown_points.append({"name": calibrator.get_current_position_name(),
+                                             "target_x": point_target[0], "target_y": point_target[1],
+                                             **(sample_stats(collected_gaze_samples, collected_gaze_valid)
+                                                if collected_gaze_samples else {}),
+                                             "collect_start_ms": int(collection_start_time * 1000),
+                                             "collect_end_ms": int(time.time() * 1000),
+                                             "n_render_samples": len(collected_gaze_samples),
+                                             "n_sdk_samples": len(collected_sdk),
+                                             "n_sdk_valid": sum(s[3] for s in collected_sdk), **dwell.columns()})
+                        calibrator.current_point_index += 1
+                        if calibrator.current_point_index >= len(calibrator.positions):
+                            calibrator.calibration_complete = True
+                    if est is None:
+                        collecting_samples = False
+                        collected_gaze_samples = []
+
+                if est is not None:
                     try:
                         # For the calibration record: this point's target and sample statistics,
                         # whether or not the point ends up in the model.
@@ -1577,22 +1720,26 @@ Controls: SPACE = Record point, Q = Cancel"""
                         point_target = calibrator.get_current_target_screen_position() or ("", "")
                         shown_points.append({"name": calibrator.get_current_position_name(),
                                              "target_x": point_target[0], "target_y": point_target[1],
-                                             **sample_stats(collected_gaze_samples, collected_gaze_valid)})
-                        # Compute average gaze_2d from all samples
-                        avg_x = np.mean([s[0] for s in collected_gaze_samples])
-                        avg_y = np.mean([s[1] for s in collected_gaze_samples])
-                        std_x = np.std([s[0] for s in collected_gaze_samples])
-                        std_y = np.std([s[1] for s in collected_gaze_samples])
+                                             **sample_stats(collected_gaze_samples, collected_gaze_valid),
+                                             "collect_start_ms": int(collection_start_time * 1000),
+                                             "collect_end_ms": int(time.time() * 1000),
+                                             "n_render_samples": len(collected_gaze_samples),
+                                             "n_sdk_samples": len(collected_sdk),
+                                             "n_sdk_valid": sum(s[3] for s in collected_sdk), **est,
+                                             **(dwell.columns() if auto else {})})
+                        # The point's gaze_2d: calib_point_estimator (stability.point_estimate)
+                        avg_x, avg_y = est["est_x"], est["est_y"]
                         avg_gaze_2d = (avg_x, avg_y)
 
-                        print(f"[2D Cal] Collected {len(collected_gaze_samples)} samples: "
-                              f"avg=({avg_x:.1f}, {avg_y:.1f}), std=({std_x:.1f}, {std_y:.1f})")
+                        print(f"[2D Cal] Collected {len(collected_gaze_samples)} render / {len(collected_sdk)} SDK "
+                              f"samples: {estimator}=({avg_x:.1f}, {avg_y:.1f}), window "
+                              f"{est['window_start_sdk_ms']}-{est['window_end_sdk_ms']} ms")
 
                         if calibrator.offset_mode == OFFSET_MODE_SCREEN:
                             # SCREEN-SPACE: map the averaged raw gaze through the CURRENT forward
                             # homography (no offset/cull/smoothing) and record vs the target screen
                             # position. The learned offset is applied AFTER the homography.
-                            H_now = sol_projector.get_homography()
+                            H_now = H_log       # the matrix logged this frame (streams.h_id)
                             target_screen = calibrator.get_current_target_screen_position()
                             mapped_screen = None
                             if H_now is not None:
@@ -1618,9 +1765,14 @@ Controls: SPACE = Record point, Q = Cancel"""
                                 if calibrator.current_point_index >= len(calibrator.positions):
                                     calibrator.calibration_complete = True
                         recorded = len(calibrator.model.calibration_points) > points_before
+                        if recorded:        # the profile keeps how its point was estimated
+                            calibrator.model.calibration_points[-1].update(est)
                         bundle.event("collect_end" if recorded else "point_skipped",
                                      target_idx=len(shown_points) - 1, target_name=shown_points[-1]["name"],
-                                     n=shown_points[-1]["n"], n_valid=shown_points[-1]["n_valid"])
+                                     n=shown_points[-1]["n"], n_valid=shown_points[-1]["n_valid"],
+                                     sdk_ts=streams.last_sdk_ts, h_id=streams.h_id,
+                                     n_sdk_samples=shown_points[-1]["n_sdk_samples"],
+                                     n_sdk_valid=shown_points[-1]["n_sdk_valid"])
                     except Exception as e:
                         print(f"[2D Cal] Error recording calibration point: {e}")
                         traceback.print_exc()
@@ -1742,11 +1894,22 @@ Controls: SPACE = Record point, Q = Cancel"""
 
                     status_text = f"Position: {pos_name} ({point_num}/{total_points})"
 
-                    if collecting_samples:
-                        homog_status = f"COLLECTING... {len(collected_gaze_samples)}/{SAMPLES_TO_COLLECT}"
+                    if collecting_samples and auto:
+                        # Point progress: usable time of max, the spread of the latest second vs the threshold
+                        _sp = "--" if dwell.spread_deg is None else f"{dwell.spread_deg:.2f}"
+                        homog_status = (f"AUTO {dwell.dwell_ms / 1000.0:.1f}/{dwell_cfg['max_dwell_s']:.1f} s  spread "
+                                        f"{_sp}/{dwell_cfg['threshold_deg']:.2f} deg"
+                                        + ("" if homography_good and not scene_stale else "  (paused)"))
+                        homog_color = (0, 255, 255)
+                        _f = min(1.0, dwell.dwell_ms / (1000.0 * dwell_cfg['max_dwell_s'] or 1.0))
+                        _ok = dwell.spread_deg is not None and dwell.spread_deg <= dwell_cfg['threshold_deg']
+                        cv2.rectangle(tester_view, (0, 61), (int(tester_view.shape[1] * _f), 66),   # under the bar
+                                      (0, 220, 0) if _ok else (0, 200, 255), -1)
+                    elif collecting_samples:
+                        homog_status = f"COLLECTING... {time.time() - collection_start_time:.1f}/{collect_s:.1f} s"
                         homog_color = (0, 255, 255)  # Yellow
                     elif homography_good:
-                        homog_status = "READY - Press SPACE"
+                        homog_status = point_note or "READY - Press SPACE"
                         homog_color = (0, 255, 0)
                     elif homography_ready:
                         homog_status = f"Stabilizing... ({frame_count}/{MIN_FRAMES_FOR_HOMOGRAPHY})"
@@ -1760,7 +1923,8 @@ Controls: SPACE = Record point, Q = Cancel"""
                                cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
                     cv2.putText(tester_view, homog_status, (10, 50),
                                cv2.FONT_HERSHEY_SIMPLEX, 0.6, homog_color, 2)
-                    cv2.putText(tester_view, "SPACE=Record  Q=Quit", (tester_view.shape[1] - 250, 25),
+                    cv2.putText(tester_view, "R=Redo S=Skip Q=Quit" if auto else "SPACE=Record  Q=Quit",
+                                (tester_view.shape[1] - 250, 25),
                                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (180, 180, 180), 1)
 
                     cv2.imshow(tester_win_name, tester_view)
@@ -1789,10 +1953,8 @@ Controls: SPACE = Record point, Q = Cancel"""
 
                 # Draw target at current calibration position
                 target_screen_pos = calibrator.get_current_target_screen_position()
-                if target_screen_pos and target_surface:
-                    tx = target_screen_pos[0] - calibrator.target_display_size // 2
-                    ty = target_screen_pos[1] - calibrator.target_display_size // 2
-                    win.blit(target_surface, (tx, ty))
+                if target_screen_pos:
+                    target.draw(win, target_screen_pos)
 
                 # Draw gaze visualization if enabled
                 if self.sol_cal_show_gaze_var.get() and latest_gaze and sol_projector.is_homography_valid():
@@ -1824,10 +1986,12 @@ Controls: SPACE = Record point, Q = Cancel"""
                                    + " - reconnect Sol / restart Chronus, then calibrate again")
                 elif collecting_samples:
                     status_color = (255, 255, 100)  # Yellow
-                    detect_text = f"COLLECTING... {len(collected_gaze_samples)}/{SAMPLES_TO_COLLECT} - Keep looking at target!"
+                    detect_text = ("COLLECTING" if auto else      # auto: progress on the examiner view only
+                                   f"COLLECTING... {time.time() - collection_start_time:.1f}/{collect_s:.1f} s"
+                                   ) + " - Keep looking at target!"
                 elif homography_good:
                     status_color = (100, 255, 100)
-                    detect_text = "READY - Press SPACE to start recording"
+                    detect_text = point_note or "READY - Press SPACE to start recording"
                 elif homography_ready:
                     status_color = (255, 200, 100)
                     detect_text = f"Stabilizing homography... ({frame_count}/{MIN_FRAMES_FOR_HOMOGRAPHY})"
@@ -1886,8 +2050,11 @@ Controls: SPACE = Record point, Q = Cancel"""
                         'username': username, 'model': model, 'num_calibration_points': n_pts,
                         'calibration_timestamp': time.strftime("%Y-%m-%dT%H:%M:%S"), 'unsaved': True}
                     kind, title, text = calib_gate.calibration_done_dialog(
-                        saved, n_pts, new_profile)
-                    show = messagebox.showinfo if kind == "info" else messagebox.showerror
+                        saved, n_pts, new_profile,
+                        n_insufficient=sum(1 for p in shown_points
+                                           if p.get("insufficient") == 1 and p.get("est_x") not in (None, "")))
+                    show = {"info": messagebox.showinfo, "warning": messagebox.showwarning}.get(
+                        kind, messagebox.showerror)
                     self.after(0, lambda: show(title, text))
                 else:
                     save_errors.append("the offset model could not be trained")
@@ -1916,6 +2083,7 @@ Controls: SPACE = Record point, Q = Cancel"""
                                    else calib_point_rows(shown_points, calibrator.model, to_deg))
             except Exception as e:
                 print(f"[2D Cal] Could not write calib_points.csv: {e}")
+            bundle.update(streams=streams.close())
             if calibrator.calibration_complete:
                 bundle.finish("completed")
             else:
@@ -2678,6 +2846,7 @@ Controls: SPACE = Record point, Q = Cancel"""
         from datetime import datetime
         from ntuh.sol.preview_client import SolPreviewClient
         from ntuh.sol import accuracy_test as acc
+        from ntuh.recording import replay_streams
 
         # ArUco assets (markers must be on screen for the homography)
         aruco_dict_map = {
@@ -2778,6 +2947,17 @@ Controls: SPACE = Record point, Q = Cancel"""
             config=self._collect_gui_values())
         if SOL_2D_OFFSET_AVAILABLE:      # the profile this test looked for, and whether it is applied
             bundle.profile("sol2d_offset", profile_path, offset_model is not None, applied=True)
+        bundle.event("gate_check", **gate.to_dict(),
+                     sol_builtin_calibration=bundle.meta.get("sol_builtin_calibration"))
+        # Bundle v2: every SDK sample and homography, the targets and per-point results, so the
+        # test can be mapped again from its folder (doc/session_bundle.md).
+        streams = replay_streams.SolStreams(bundle.folder, offset_model)
+        point_rows, trial_rows = [], []
+        if bundle.folder:
+            try:
+                acc.write_csv(bundle.folder / "targets.csv", acc.TARGET_COLUMNS, acc.target_rows(targets))
+            except Exception as e:
+                bundle.event("exception", where="targets_csv", error=f"{type(e).__name__}: {e}")
         abort_reason = [None]
 
         def note_abort(key, reason):
@@ -2797,6 +2977,7 @@ Controls: SPACE = Record point, Q = Cancel"""
             sol_projector.set_gaze_2d_offset_model(offset_model)
         if self.sol_cached_homography is not None:
             sol_projector.set_homography(self.sol_cached_homography, valid=False)
+            streams.homography(sol_projector.get_homography(), False, source="cached_seed")
 
         self.in_sol_offset_calibration = True
         self.withdraw()
@@ -2863,15 +3044,32 @@ Controls: SPACE = Record point, Q = Cancel"""
         collecting = False
         raw_samples, corr_samples = [], []
         SAMPLES = 30
-        bundle.update(protocol_params={"samples_per_point_render_frames": SAMPLES})
+        # Auto-advance (default): each point ends by stability.Dwell; "space": the operator, as before.
+        auto = self.acc_point_advance_var.get() != "space"
+        dwell_cfg = {"threshold_deg": self.safe_get_float(self.point_threshold_deg_var, stability.THRESHOLD_DEG),
+                     "stable_s": self.safe_get_float(self.point_stable_s_var, stability.STABLE_S),
+                     "max_dwell_s": self.safe_get_float(self.point_max_dwell_s_var, stability.MAX_DWELL_S)}
+        bundle.update(protocol_params={"samples_per_point_render_frames": SAMPLES,
+                                       "point_advance": "auto" if auto else "space", **dwell_cfg})
+        # The target: the ring by default, or a picture / GIF decoded now (target_sprite.py)
+        target_deg = self.safe_get_float(self.sol_offset_target_deg_var, 2.5)
+        target = target_sprite.load(self.acc_target_img_var.get(),
+                                    target_sprite.size_px(target_deg, view_dist_cm, screen_w, screen_width_cm),
+                                    self.target_center_dot_var.get())
+        target.note(bundle, target_deg)
+        dwell = None
+        USABLE = ("LIVE", "CACHED")
         detected_marker_ids = []
         latest_gaze = None
+        # For the replay files: the collect window, its SDK samples, which sample and homography
+        # each render-frame sample used (sample_idx, h_id), and the last h_state / target shown.
+        collect_t0, window, picks, latest_pick, last_hom, shown_idx = None, [], [], None, None, None
         running = True
         aborted = False
 
         # Focus-independent SPACE/Q detection so the controls still work when the operator has
         # clicked the tester window (which then holds the OS keyboard focus, not the pygame window).
-        _prev_space_async = _prev_q_async = False
+        _prev_space_async = _prev_q_async = _prev_r_async = _prev_s_async = False
         try:
             _u32_keys = ctypes.windll.user32
         except Exception:
@@ -2950,6 +3148,15 @@ Controls: SPACE = Record point, Q = Cancel"""
                 s2 = ("SCENE VIDEO STALLED - recording blocked until it recovers" if got is not None
                       else "waiting for scene video - recording blocked")
                 s2col = (60, 60, 255)
+            elif collecting_now and auto:
+                # Point progress: usable time of max, and the spread of the latest second vs the threshold
+                _sp = "--" if dwell.spread_deg is None else f"{dwell.spread_deg:.2f}"
+                s2 = (f"AUTO {dwell.dwell_ms / 1000.0:.1f}/{dwell_cfg['max_dwell_s']:.1f}s  spread {_sp}/"
+                      f"{dwell_cfg['threshold_deg']:.2f}deg" + ("" if hom in USABLE else "  (paused)"))
+                s2col = (0, 255, 255)
+                _f = min(1.0, dwell.dwell_ms / (1000.0 * dwell_cfg['max_dwell_s'] or 1.0))
+                _ok = dwell.spread_deg is not None and dwell.spread_deg <= dwell_cfg['threshold_deg']
+                cv2.rectangle(canvas, (0, 86), (int(W_img * _f), 92), (0, 220, 0) if _ok else (0, 200, 255), -1)
             elif collecting_now:
                 s2, s2col = f"COLLECTING {n_collected}/{SAMPLES} - subject must hold fixation", (0, 255, 255)
             elif hom in ("LIVE", "CACHED"):
@@ -2987,7 +3194,7 @@ Controls: SPACE = Record point, Q = Cancel"""
                         cv2.FONT_HERSHEY_SIMPLEX, 0.54, (0, 220, 220), 1, cv2.LINE_AA)
             cv2.putText(canvas, "green = subject gaze   gray = raw   (target is visible in the video)",
                         (12, H_img - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1, cv2.LINE_AA)
-            cv2.putText(canvas, "SPACE = record    Q/ESC = abort",
+            cv2.putText(canvas, "R = redo  S = skip  Q/ESC = abort" if auto else "SPACE = record    Q/ESC = abort",
                         (W_img - 340, H_img - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1, cv2.LINE_AA)
             # Always on screen: is our calibration applied to what is being measured right now?
             draw_calib_status(canvas, gate.status, calib_banner)
@@ -3003,7 +3210,7 @@ Controls: SPACE = Record point, Q = Cancel"""
                 except Exception:
                     break
 
-                space_pressed = False
+                space_pressed = retry_pressed = skip_pressed = False
                 for ev in pygame.event.get():
                     if ev.type == pygame.QUIT:
                         running = False; aborted = True
@@ -3015,6 +3222,9 @@ Controls: SPACE = Record point, Q = Cancel"""
                                          else ("esc", "operator_esc")))
                         elif ev.key == pygame.K_SPACE:
                             space_pressed = True
+                        elif _u32_keys is None:     # R / S once only: the async poll below has them
+                            retry_pressed = retry_pressed or ev.key == pygame.K_r
+                            skip_pressed = skip_pressed or ev.key == pygame.K_s
 
                 # Focus-independent SPACE/Q (works even when the tester window has focus).
                 if _u32_keys is not None:
@@ -3026,9 +3236,14 @@ Controls: SPACE = Record point, Q = Cancel"""
                         running = False; aborted = True
                         note_abort("q", "operator_q")
                     _prev_space_async, _prev_q_async = _sd, _qd
+                    _rd = bool(_u32_keys.GetAsyncKeyState(0x52) & 0x8000)
+                    _kd = bool(_u32_keys.GetAsyncKeyState(0x53) & 0x8000)
+                    retry_pressed, skip_pressed = _rd and not _prev_r_async, _kd and not _prev_s_async
+                    _prev_r_async, _prev_s_async = _rd, _kd
 
-                for g in sol_client.drain_gaze():
-                    latest_gaze = g
+                _gl = sol_client.drain_gaze()
+                if _gl:
+                    latest_gaze = _gl[-1]
                 if dual_screen:
                     _sf = sol_client.drain_frames()
                     if _sf is not None:      # hold the last frame when none arrived, so it doesn't blink
@@ -3044,6 +3259,9 @@ Controls: SPACE = Record point, Q = Cancel"""
                         detected_marker_ids = m.get('ids', [])
                         _fa = m.get('frame_age')
                         scene_age[0] = (float(_fa), time.time()) if _fa is not None else None
+                        streams.homography(sol_projector.get_homography(),
+                                           sol_projector.is_homography_valid(strict=True),
+                                           _fa, detected_marker_ids)
                     elif t == 'pose':
                         _rv, _tv = m.get('rvec'), m.get('tvec')
                         sol_projector.set_pose(np.array(_rv, dtype=float) if _rv is not None else None,
@@ -3065,6 +3283,7 @@ Controls: SPACE = Record point, Q = Cancel"""
                     bundle.event("worker_crash", exit_code=sol_client.last_exitcode, target_idx=idx)
                     sol_projector.homography_valid = False; detected_marker_ids = []
                     scene_age[0] = None
+                    streams.homography(sol_projector.get_homography(), False, source="crash")
                 elif _ev == 'respawned':
                     print("[Accuracy] scene worker respawned; waiting for it to reconnect")
                     bundle.event("worker_respawn", target_idx=idx)
@@ -3081,8 +3300,16 @@ Controls: SPACE = Record point, Q = Cancel"""
                 scene_stale = (scene_age_s is None) or (scene_age_s > SCENE_STALE_S)
 
                 tgt = targets[idx]
+                if shown_idx != idx:
+                    shown_idx = idx
+                    bundle.event("target_show", target_idx=idx, target_name=tgt['name'], x=tgt['x'], y=tgt['y'])
 
-                if space_pressed and not collecting and running:
+                if space_pressed and running:
+                    _rej = ("already_collecting" if collecting else "stale" if scene_stale
+                            else None if sol_projector.is_homography_valid() else "no_homography")
+                    bundle.event("space_pressed", target_idx=idx, target_name=tgt['name'],
+                                 accepted=_rej is None, reject_reason=_rej)
+                if space_pressed and not collecting and running and not auto:
                     if scene_stale:
                         _age_txt = "no data" if scene_age_s is None else f"{scene_age_s:.1f}s old"
                         print(f"[Accuracy] scene video stalled ({_age_txt}) - the homography is "
@@ -3091,18 +3318,49 @@ Controls: SPACE = Record point, Q = Cancel"""
                                      scene_age_s=None if scene_age_s is None else round(scene_age_s, 2))
                     elif sol_projector.is_homography_valid():
                         collecting = True; raw_samples, corr_samples = [], []
+                        collect_t0, window, picks = int(time.time() * 1000), [], []
+                        bundle.event("collect_start", target_idx=idx, target_name=tgt['name'],
+                                     sdk_ts=streams.last_sdk_ts)
                     else:
                         print("[Accuracy] homography not ready; wait for LIVE/CACHED")
 
                 # Samples are gaze mapped THROUGH the homography, so a frozen head pose silently
                 # biases them while gaze keeps streaming and precision still looks healthy. Drop
                 # the partial point rather than bank it.
-                if collecting and scene_stale:
+                # (Auto-advance does not drop it: stale samples add no time and break the stable run.)
+                if collecting and scene_stale and not auto:
                     print(f"[Accuracy] scene stalled mid-point ({tgt['name']}); discarding "
                           f"{len(corr_samples)} sample(s) - repeat this point")
                     bundle.event("collect_discard", target_idx=idx, target_name=tgt['name'],
                                  n_discarded=len(corr_samples))
+                    trial_rows.append(acc.trial_event_row(idx, tgt, collect_t0, int(time.time() * 1000),
+                                                          "DISCARDED"))
                     collecting = False; raw_samples, corr_samples = [], []
+                # Auto-advance: a point collects from the moment its target shows (again after R).
+                if auto and not collecting and running:
+                    collecting = True; raw_samples, corr_samples = [], []
+                    collect_t0, window, picks = int(time.time() * 1000), [], []
+                    dwell = stability.Dwell(to_deg=lambda px: acc.px_to_deg(px, view_dist_cm, screen_w, screen_width_cm),
+                                            **dwell_cfg)
+                    bundle.event("collect_start", target_idx=idx, target_name=tgt['name'],
+                                 sdk_ts=streams.last_sdk_ts, mode="auto")
+
+                # Every SDK sample drained this frame -> sol_gaze_data.csv, mapped through the
+                # homography the test holds now (the same one live_raw below uses).
+                hom = replay_streams.h_state(scene_stale, sol_projector.is_homography_valid(strict=True),
+                                             sol_projector.is_homography_valid())
+                if hom != last_hom:
+                    bundle.event("h_state_change", target_idx=idx, **{"from": last_hom, "to": hom})
+                    last_hom = hom
+                _n0 = streams.n_samples                      # sample_idx of _gl[0]
+                _logged = streams.samples(_gl, hom, scene_age_s, "collecting" if collecting else "idle", idx)
+                if _gl:
+                    latest_pick = streams.n_samples - 1      # the sample_idx of latest_gaze
+                if collecting:
+                    window += _logged
+                if auto and collecting:     # every SDK sample once, by its device time, in raw_screen
+                    for _s in _logged:
+                        dwell.feed(_gl[_s[0] - _n0].timestamp, _s[1], _s[3], _s[4] in USABLE, _s)
 
                 # Live gaze -> screen (raw + offset-corrected), computed every frame so the tester
                 # view can show where the subject is looking right now (not only while recording).
@@ -3117,26 +3375,56 @@ Controls: SPACE = Record point, Q = Cancel"""
                         live_raw = live_corr = None
 
                 if collecting:
-                    if live_raw is not None and live_corr is not None:
+                    if live_raw is not None and live_corr is not None and (not auto or hom in USABLE):
                         raw_samples.append(live_raw); corr_samples.append(live_corr)
-                    if len(corr_samples) >= SAMPLES:
+                        picks.append([latest_pick, streams.h_id])
+                    if auto and (retry_pressed or skip_pressed):
+                        bundle.event("point_retry" if retry_pressed else "point_skip", target_idx=idx,
+                                     target_name=tgt['name'], **dwell.columns())
+                        trial_rows.append(acc.trial_event_row(idx, tgt, collect_t0, int(time.time() * 1000),
+                                                              "DISCARDED"))
+                        collecting = False                  # R: the point starts again next frame
+                        if not retry_pressed:
+                            idx += 1; latest_gaze = None
+                            continue
+                    elif auto and dwell.state:
+                        # Headline = the legacy mean of the last 30 render frames; the result of the
+                        # stable data = the medians over the Dwell window (acc.auto_point).
+                        _t1 = int(time.time() * 1000)
+                        rec, _row = acc.auto_point(idx, tgt, dwell, raw_samples, corr_samples, collect_t0, _t1,
+                                                   view_dist_cm, screen_w, screen_width_cm, SAMPLES)
+                        records.append(rec); point_rows.append(_row)
+                        trial_rows.append(acc.trial_event_row(idx, tgt, collect_t0, _t1, "REC"))
+                        bundle.event("point_auto_advance" if dwell.state == stability.ADVANCE
+                                     else "point_insufficient", target_idx=idx, target_name=tgt['name'],
+                                     spread_deg=dwell.spread_deg, **dwell.columns())
+                        bundle.event("collect_end", target_idx=idx, target_name=tgt['name'],
+                                     sdk_ts=streams.last_sdk_ts, n_render_samples=rec["n_samples"],
+                                     n_sdk_samples=_row["n_sdk_samples"], n_sdk_valid=_row["n_sdk_valid"],
+                                     render_samples=picks[-SAMPLES:])
+                        print(f"[Accuracy] {idx + 1}/{len(targets)} {tgt['name']}: {dwell.state} after "
+                              f"{_row['dwell_s']:.1f} s, stable median err corr="
+                              f"{_row['err_corr_valid_median_deg'] or float('nan'):.2f} deg")
+                        collecting = False; idx += 1; latest_gaze = None
+                        continue
+                    elif not auto and len(corr_samples) >= SAMPLES:
                         rec = acc.compute_point_record(tgt, raw_samples, corr_samples,
                                                        view_dist_cm, screen_w, screen_width_cm)
                         records.append(rec)
+                        _t1 = int(time.time() * 1000)
+                        _ex = acc.point_extras(idx, tgt, window, len(corr_samples), collect_t0, _t1,
+                                               view_dist_cm, screen_w, screen_width_cm)
+                        point_rows.append({**rec, **_ex})
+                        trial_rows.append(acc.trial_event_row(idx, tgt, collect_t0, _t1, "REC"))
+                        bundle.event("collect_end", target_idx=idx, target_name=tgt['name'],
+                                     sdk_ts=streams.last_sdk_ts, n_render_samples=len(corr_samples),
+                                     n_sdk_samples=_ex["n_sdk_samples"], n_sdk_valid=_ex["n_sdk_valid"],
+                                     render_samples=picks)
                         print(f"[Accuracy] {idx + 1}/{len(targets)} {tgt['name']}: "
                               f"acc raw={rec['err_raw_deg']:.2f} -> corr={rec['err_corr_deg']:.2f} deg, "
                               f"precision={rec['prec_corr_deg']:.3f} deg")
                         collecting = False; idx += 1; latest_gaze = None
                         continue
-
-                if scene_stale:
-                    hom = "STALE"          # frames stopped; whatever H we hold is frozen
-                elif sol_projector.is_homography_valid(strict=True):
-                    hom = "LIVE"
-                elif sol_projector.is_homography_valid():
-                    hom = "CACHED"
-                else:
-                    hom = "WAITING"
 
                 # ---- render (user screen) ----
                 win.blit(static_bg, (0, 0))
@@ -3146,15 +3434,12 @@ Controls: SPACE = Record point, Q = Cancel"""
                         pygame.draw.circle(win, (0, 180, 0),
                                            (pos[0] + marker_container_size // 2, pos[1] + marker_container_size // 2), 8)
                 tx, ty = int(tgt['x']), int(tgt['y'])
-                col = (255, 80, 80) if collecting else (255, 255, 0)
-                pygame.draw.circle(win, col, (tx, ty), 26, 3)
-                pygame.draw.circle(win, col, (tx, ty), 6)
-                pygame.draw.line(win, col, (tx - 36, ty), (tx + 36, ty), 1)
-                pygame.draw.line(win, col, (tx, ty - 36), (tx, ty + 36), 1)
+                col = (255, 80, 80) if collecting and not auto else (255, 255, 0)   # auto: subject sees no change
+                target.draw(win, (tx, ty), col)
 
-                if collecting:
+                if collecting and not auto:
                     msg = f"Collecting {len(corr_samples)}/{SAMPLES} - hold still"
-                elif dual_screen:
+                elif dual_screen or auto:
                     # Subject screen: the operator presses SPACE from the tester monitor.
                     msg = f"Look at the target and hold still ({idx + 1}/{len(targets)})"
                 else:
@@ -3208,6 +3493,14 @@ Controls: SPACE = Record point, Q = Cancel"""
             time.sleep(0.1)
             self.deiconify()
 
+        bundle.update(streams=streams.close())
+        if bundle.folder:
+            try:
+                acc.write_csv(bundle.folder / "points.csv", acc.POINT_COLUMNS, point_rows)
+                acc.write_csv(bundle.folder / "trial_events.csv", acc.TRIAL_EVENT_COLUMNS, trial_rows)
+            except Exception as e:
+                bundle.event("exception", where="replay_files", error=f"{type(e).__name__}: {e}")
+
         # ---- report ----
         def end_session():   # after the report files exist, before any dialog waits for a click
             bundle.finish("aborted" if aborted else "completed", abort_reason[0])
@@ -3225,6 +3518,7 @@ Controls: SPACE = Record point, Q = Cancel"""
                                   len(records), offset_model, aborted, gate, profile_path_txt,
                                   profile.get('calibration_timestamp') if gate.apply else None)
             meta["started_at"] = bundle.meta.get("started_at")
+            meta["session_id"] = bundle.session_id
             meta["result"] = acc.result_block(records)       # what the dialog below shows
             try:
                 acc.save_accuracy_report(out_dir, records, meta)
@@ -3608,11 +3902,20 @@ Controls: SPACE = Record point, Q = Cancel"""
 
             # Sol offset calibration settings
             'sol_offset_target_img': self.sol_offset_target_img_var.get(),
-            'sol_offset_target_size': self.sol_offset_target_size_var.get(),
+            'sol_offset_target_deg': self.sol_offset_target_deg_var.get(),
+            'target_center_dot': self.target_center_dot_var.get(),
+            'acc_target_img': self.acc_target_img_var.get(),
             'sol_offset_num_points': self.sol_offset_num_points_var.get(),
             'sol_offset_mode': self.sol_offset_mode_var.get(),
             'sol_offset_user_screen': self.sol_offset_user_screen_var.get(),
             'sol_offset_tester_screen': self.sol_offset_tester_screen_var.get(),
+            'calib_collect_s': self.calib_collect_s_var.get(),
+            'calib_point_estimator': self.calib_point_estimator_var.get(),
+            'calib_point_advance': self.calib_point_advance_var.get(),
+            'acc_point_advance': self.acc_point_advance_var.get(),
+            'point_stable_s': self.point_stable_s_var.get(),
+            'point_max_dwell_s': self.point_max_dwell_s_var.get(),
+            'point_threshold_deg': self.point_threshold_deg_var.get(),
             'sol_quality_window': self.sol_quality_window_var.get(),
             'webcam_oval_size': self.webcam_oval_size_var.get(),
             'webcam_oval_bottom_x': self.webcam_oval_bottom_x_var.get(),
@@ -3817,9 +4120,13 @@ Controls: SPACE = Record point, Q = Cancel"""
             self.sol_marker_size_var, self.sol_aruco_dict_var,
             self.sol_pose_smooth_var, self.sol_gaze_smooth_var, self.sol_gaze_method_var,
             self.sol_cal_show_gaze_var,
-            self.sol_offset_target_img_var, self.sol_offset_target_size_var,
+            self.sol_offset_target_img_var, self.sol_offset_target_deg_var,
+            self.target_center_dot_var, self.acc_target_img_var,
             self.sol_offset_num_points_var, self.sol_offset_mode_var, self.sol_offset_user_screen_var,
             self.sol_offset_tester_screen_var,
+            self.calib_collect_s_var, self.calib_point_estimator_var,
+            self.calib_point_advance_var, self.acc_point_advance_var, self.point_stable_s_var,
+            self.point_max_dwell_s_var, self.point_threshold_deg_var,
             self.sol_quality_window_var,
             self.webcam_oval_size_var,
             self.webcam_oval_bottom_x_var,
@@ -3910,7 +4217,10 @@ Controls: SPACE = Record point, Q = Cancel"""
                     print(notice)
 
             if 'sol_offset_target_img' in data: self.sol_offset_target_img_var.set(data['sol_offset_target_img'])
-            if 'sol_offset_target_size' in data: self.sol_offset_target_size_var.set(str(data['sol_offset_target_size']))
+            # 'sol_offset_target_size' (px, before 1.19.0) is ignored: the size is now in degrees.
+            if 'sol_offset_target_deg' in data: self.sol_offset_target_deg_var.set(str(data['sol_offset_target_deg']))
+            if 'target_center_dot' in data: self.target_center_dot_var.set(bool(data['target_center_dot']))
+            if 'acc_target_img' in data: self.acc_target_img_var.set(data['acc_target_img'])
             if 'sol_offset_num_points' in data: self.sol_offset_num_points_var.set(str(data['sol_offset_num_points']))
             if 'sol_offset_mode' in data: self.sol_offset_mode_var.set(str(data['sol_offset_mode']))
             # Screens are re-resolved against the monitors connected RIGHT NOW: a saved label
@@ -3922,6 +4232,18 @@ Controls: SPACE = Record point, Q = Cancel"""
                 self.sol_offset_user_screen_var.set(valid_screen_option(data['sol_offset_user_screen'], test_opts))
             if 'sol_offset_tester_screen' in data:
                 self.sol_offset_tester_screen_var.set(valid_screen_option(data['sol_offset_tester_screen'], test_opts))
+            if 'calib_collect_s' in data: self.calib_collect_s_var.set(str(data['calib_collect_s']))
+            if data.get('calib_point_estimator') in stability.ESTIMATORS:
+                self.calib_point_estimator_var.set(data['calib_point_estimator'])
+            for _key, _var in (('calib_point_advance', self.calib_point_advance_var),
+                               ('acc_point_advance', self.acc_point_advance_var)):
+                if data.get(_key) in ("auto", "space"):
+                    _var.set(data[_key])
+            for _key, _var in (('point_stable_s', self.point_stable_s_var),
+                               ('point_max_dwell_s', self.point_max_dwell_s_var),
+                               ('point_threshold_deg', self.point_threshold_deg_var)):
+                if _key in data:
+                    _var.set(str(data[_key]))
             if 'sol_quality_window' in data: self.sol_quality_window_var.set(str(data['sol_quality_window']))
             if 'webcam_oval_size' in data: self.webcam_oval_size_var.set(str(data['webcam_oval_size']))
             if 'webcam_oval_bottom_x' in data: self.webcam_oval_bottom_x_var.set(str(data['webcam_oval_bottom_x']))
