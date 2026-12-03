@@ -81,8 +81,9 @@ if os.path.exists(os.path.join(ROOT, 'calibration_images')):
 if os.path.exists(os.path.join(ROOT, 'stimulus_images')):
     datas += [(os.path.join(ROOT, 'stimulus_images'), 'stimulus_images')]
 
-if os.path.exists(os.path.join(ROOT, 'calibration_profiles')):
-    datas += [(os.path.join(ROOT, 'calibration_profiles'), 'calibration_profiles')]
+# The default webcam model only. This used to bundle the build machine's whole calibration_profiles/
+# (developers' and test subjects' webcam models and Sol offset profiles).
+datas += pyinstaller_helpers.default_webcam_model_datas(ROOT)
 
 # ===================== Binaries (manual DLL inclusion) =====================
 binaries = pyinstaller_helpers.collect_manual_binaries()

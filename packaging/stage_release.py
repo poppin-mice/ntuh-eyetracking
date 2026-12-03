@@ -17,21 +17,29 @@ import json
 import os
 import shutil
 import sys
+from pathlib import Path
 
 # This script lives in packaging/; the repo root (where dist/ and doc/ live) is its parent.
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIST = os.path.join(ROOT, "dist")
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from pyinstaller_helpers import DEFAULT_WEBCAM_MODEL_DIR, DEFAULT_WEBCAM_MODEL_FILES  # noqa: E402
+
 # What each built app needs staged next to its .exe.
 #   copy_dirs  : source dir (repo-relative) -> copied preserving its relative path
 #   make_dirs  : writable folders to create empty
+#   webcam_model: the default webcam model, exactly DEFAULT_WEBCAM_MODEL_FILES (never the rest of
+#                 the build machine's calibration_profiles/anonymous_9pt)
 PLAN = {
     "VA_center_opt": {
-        "copy_dirs": [os.path.join("calibration_profiles", "anonymous_9pt"), "stimulus_images"],
+        "webcam_model": True,
+        "copy_dirs": ["stimulus_images"],
         "make_dirs": ["VA_output", "logs"],
     },
     "calibration": {
-        "copy_dirs": [os.path.join("calibration_profiles", "anonymous_9pt"), "calibration_images"],
+        "webcam_model": True,
+        "copy_dirs": ["calibration_images"],
         "make_dirs": ["calibration_profiles", "logs"],
     },
     "replayer": {  # reads session folders the user opens; nothing to stage
@@ -105,6 +113,22 @@ def main():
             print(f"[{app}] SKIP (folder not found - not built?)")
             continue
         print(f"[{app}] staging -> dist\\{app}\\")
+
+        if cfg.get("webcam_model"):
+            dst = os.path.join(app_dir, DEFAULT_WEBCAM_MODEL_DIR)
+            os.makedirs(dst, exist_ok=True)
+            for name in DEFAULT_WEBCAM_MODEL_FILES:
+                src = os.path.join(ROOT, DEFAULT_WEBCAM_MODEL_DIR, name)
+                if os.path.isfile(src):
+                    shutil.copy2(src, os.path.join(dst, name))
+                else:
+                    print(f"    skip (missing on this machine): {DEFAULT_WEBCAM_MODEL_DIR}\\{name}")
+            print(f"    staged {DEFAULT_WEBCAM_MODEL_DIR} ({', '.join(DEFAULT_WEBCAM_MODEL_FILES)})")
+
+        # pip records the build machine's local path of a wheel installed from a file
+        for meta in Path(app_dir).glob("_internal/*.dist-info/direct_url.json"):
+            meta.unlink()
+            print(f"    removed {meta.relative_to(app_dir)} (build machine path)")
 
         for rel in cfg["copy_dirs"]:
             src = os.path.join(ROOT, rel)
