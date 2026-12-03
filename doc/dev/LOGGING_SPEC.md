@@ -219,6 +219,19 @@ keeps loading it; append the rest.
 | 26-29 | `left/right_pupil2d_x/y` | eye-camera px — **headset-slip indicator** (slip moves the pupil image; a Chronus calibration does not) | SDK `leftEyePupil2dPositionX…` |
 | 30-35 | `gaze3d_x/y/z`, `gaze3d_valid`, … | optional, for 3D-method work | SDK |
 
+**As implemented (B-D15, ACC, VA_center_opt 1.12.0):** columns 1-29 as above, then `sample_idx` (running
+number of the SDK sample in the session, 0-based) as column 30; the optional 3D columns are not written.
+Missing values are empty cells, not `NaN` (pandas reads both as NaN): `raw_screen` / `corr_screen` / `h_id`
+before the first homography, `corr_screen` = `raw_screen` when no offset profile is applied. `mapped_gaze_x/y`
+is `-1` without a homography (the VA recorder's "no value"). `visual_angle_deg` and `angular_velocity_dps`
+are left empty (the VA definition is wrong, see row 9-10). `phase` is `idle` or `collecting`. The
+`session_meta.streams` counters are `rows`, `failed` (rows the writer could not write) and
+`sdk_samples_received`; the writer queue is unbounded, so a slow disk costs memory, never a row.
+*CAL (VA_center_opt 1.17.0):* the same file from the in-process connection; each drained sample is first
+put in the shape the Sol child sends (`sol_ipc.gaze_to_dict`), `phase` is `collecting` while a point
+collects and `target_idx` is the `point_idx` of the point being shown (§4.6). `sdk_timestamp_ms` is the SDK's
+`GazeData.timestamp_ms`; before 1.17.0 `sol_ipc` read a non-existent `timestamp` field and wrote 0 (ACC 1.12.0).
+
 **Rate rule: one row per SDK sample, every sample.** Today the calibration loop keeps only the last of up to
 20 drained samples per 30 Hz frame (`settings_window.py:1414-1419`), the accuracy test keeps only the last per
 frame (`settings_window.py:2815-2816`), and the VA recorder writes one row per render frame: on 0918 the VA
@@ -239,6 +252,14 @@ marker_ids(";"-joined), h00,h01,h02,h10,h11,h12,h20,h21,h22`  (image→screen, s
 uses). Optional: `reproj_err_px`, `rvec/tvec` if already available in the parent (do not compute new things in
 the child).
 
+**As implemented (B-D15, ACC):** the row holds the homography the parent's projector holds *after* the message
+(a message without `H` keeps the previous matrix), so a sample's `h_id` points at exactly the matrix it was
+mapped through. `valid` = a matrix exists (lenient), `strict_valid` = markers currently detected. `source` is
+`child`, `cached_seed` (the cached homography the test starts from) or `crash` (the Sol child died: same
+matrix, `strict_valid` 0). The optional columns are not written. *CAL (1.17.0):* `source` = `inprocess`, one
+row whenever the calibration projector's `get_homography()` or its strict validity changes (checked once per
+render frame, before that frame's samples are logged); `frame_age_ms` is empty.
+
 ### 4.3 `events.csv`
 
 `pc_timestamp_ms, sdk_timestamp_ms_nearest, event, target_idx, target_name, repeat_idx, x, y, detail_json`
@@ -251,12 +272,13 @@ the child).
 | `space_pressed` | every SPACE (accepted or not) | `accepted`, `reject_reason` (stale / no homography / already collecting) |
 | `collect_start` / `collect_end` | window bounds | n render-frame samples, n SDK samples, n valid |
 | `collect_discard` | stall mid-point (`settings_window.py:2877-2880`) | n discarded |
-| `point_skipped` | CAL point skipped for lack of homography (`settings_window.py:1454-1458, 1465-1468`) | |
+| `point_skipped` | CAL point skipped for lack of homography (`settings_window.py:1454-1458, 1465-1468`); ACC has no skip | |
 | `h_state_change` | LIVE/CACHED/STALE/WAITING transitions | from, to |
 | `worker_crash` / `worker_respawn` / `worker_failed` | `settings_window.py:2844-2854` | exit code |
 | `calib_trained` / `calib_saved` | CAL end | profile path, sha256, LOO summary |
 | `sol_builtin_calib_confirmed` | operator presses the button (§3) | participant, result |
 | `drift_check` | §9 | offset of center fixation, pupil2d means |
+| `point_auto_advance` / `point_insufficient` / `point_retry` / `point_skip` | auto-advance (§4.5, 1.18.0) | dwell_s, n_stable, insufficient, threshold_deg |
 
 ### 4.4 `targets.csv`
 `target_idx, name, group, ecc_deg, x, y, repeat_idx, order_idx` — the planned list incl. repeats and the
@@ -272,12 +294,75 @@ h_state_mix, raw_median_x, raw_median_y, corr_median_x, corr_median_y, err_raw_m
 Keep the legacy definition (mean of 30 render-frame samples, `settings_window.py:2894-2899`) as the headline
 so results stay comparable with 0918.
 
+**As implemented (B-D15):** `repeat_idx` is 0 (no repeats yet, §9). The medians are over the SDK samples of the
+collect window that have a screen point; appended after them, the same over the valid samples only
+(`gaze2d_valid` and both eyes NORMAL, the `valid_only` estimator of §8): `raw_valid_median_x/y`,
+`corr_valid_median_x/y`, `err_raw_valid_median_deg`, `err_corr_valid_median_deg`. `h_state_mix` is
+`STATE:count` pairs over those SDK samples, `;`-joined (`LIVE:352;CACHED:8`). The 30 render-frame samples are
+not separate rows (a render frame reuses the last SDK sample when none arrived, and maps it through the
+homography of that frame): the `collect_end` event lists them as `render_samples` = `[[sample_idx, h_id], …]`,
+which is what R3 recomputes the headline from.
+
+**As implemented (B-D24, VA_center_opt 1.18.0): auto-advance.** `protocol_params.point_advance` = `auto`
+(default) or `space` (the above, unchanged). Under `auto` the point starts when its target shows and ends by
+`ntuh/sol/stability.py` `Dwell`, the same rule as CAL (§4.6):
+- Space: `raw_screen` of each SDK sample (its `gaze_2d` through the homography logged for it, before the
+  offset). *Fresh*: a sample counts once, by `sdk_timestamp_ms`; one not newer than the last is ignored (the
+  render loop's reused sample is never fed). *Usable*: `h_state` LIVE or CACHED; an unusable sample adds no
+  dwell time and restarts the stable second (STALE / WAITING time is not counted as an unsteady subject).
+  *Valid*: `valid_only` and a screen point.
+- *Stable*: the trailing window (from the latest valid usable sample ≥ `stable_s` before the newest valid one,
+  device clock) is ≥ half valid, and the 90th percentile of the Euclidean distances of its valid samples to
+  their per-axis median (`spread_of`, q = 90), converted by `px_to_deg` (`view_dist_cm`, `screen_w_px`,
+  `screen_width_cm`), is ≤ `threshold_deg`. The point ends at the first stable trailing window, or as
+  *insufficient* when the usable time (sum of device-time steps between consecutive usable samples) reaches
+  `max_dwell_s`; the result window is then the `steadiest_window` (2-D MAD, §4.6) of all its usable samples.
+- `points.csv`: the headline (`raw_x` … `n_samples`, also `accuracy_data.csv`, the report) = the legacy mean of
+  the **last** 30 render-frame samples before the point ended (`collect_end.render_samples`, R3 unchanged); the
+  medians, `n_sdk_samples`, `n_sdk_valid`, `h_state_mix` are over the result window (so `*_valid_median_*` is
+  the result from stable data only). Appended: `dwell_s`, `n_stable` (valid samples of the stable window; 0
+  when insufficient), `insufficient` (0/1), `threshold_deg`; empty under `space`. Events (§4.3):
+  `point_auto_advance`, `point_insufficient`, `point_retry` (R: a new `collect_start`), `point_skip` (S: no row,
+  a `DISCARDED` `trial_events.csv` row).
+- Defaults `stable_s` 1.0, `max_dwell_s` 5.0, `threshold_deg` 1.5 (protocol_params). The threshold is a first
+  estimate from per-point precision of the lab pilot and 2026-09-18 (30 render-frame RMS, B-D24 PR); check it on
+  the first sessions with this file at sample level.
+
 ### 4.6 `calib_points.csv` (CAL)
 `point_idx, name, target_x, target_y, collect_start_ms, collect_end_ms, n_render_samples, n_sdk_samples,
 n_sdk_valid, mean_x, mean_y, median_x, median_y, sd_x, sd_y, used_x, used_y (the value fed to training =
 H_now·mean(raw), settings_window.py:1431-1453), offset_x, offset_y, loo_idw_err_px, loo_const_err_px,
 loo_idw_err_deg, loo_const_err_deg`.
 The LOO residual is computed today but only printed (`offset_calibration_2d.py:545-564`).
+
+**As implemented (B-D15, VA_center_opt 1.17.0):** B-D02's columns keep their order (`point_idx, name, target_x,
+target_y, n, n_valid, mean/median/sd_x/y, used_x/y, offset_x/y, loo_*`); appended at the end: `collect_start_ms,
+collect_end_ms, n_render_samples, n_sdk_samples, n_sdk_valid, estimator, est_x, est_y, window_start_sdk_ms,
+window_end_sdk_ms, window_n, window_spread_px`. A point collects `calib_collect_s` seconds (default 3.0, and at
+least 30 render frames); `used` = `H·est` (the homography logged in that frame; `collect_end` names its `h_id`)
+in screen mode, `est` in camera mode. Estimators (`calib_point_estimator`, `ntuh/sol/stability.py`):
+- `steadiest_1s_median` (default). *Valid* = `gaze2d_valid` and both eyes NORMAL (the `valid_only` rule of §8)
+  and finite x, y, `sdk_timestamp_ms`. *Window* = the samples from a valid sample i to the first valid sample k
+  with `t[k] − t[i] ≥ 1000 ms` (device clock), counted only when its valid samples are at least half of all its
+  samples. *Spread* = the median Euclidean distance (scene-camera px) of the window's valid samples to their
+  per-axis median (2-D MAD). The window with the smallest spread wins (earliest on a tie); `est` = the per-axis
+  median of its valid samples. *No window* (less than 1 s of valid samples, or never half valid): the point is
+  not accepted: no `calib_points.csv` row, a `collect_discard` event (`reason: no_steady_window`), the operator
+  presses SPACE again.
+- `legacy_30frame_mean`: the mean of the first 30 render-frame samples (one per frame, the last SDK sample
+  reused when none arrived, no validity filter): the estimate before 1.17.0; window columns empty.
+
+The profile keeps the same per point: each `model.calibration_points` entry gains `estimator, est_x, est_y,
+window_start_sdk_ms, window_end_sdk_ms, window_n, window_spread_px` (loaders ignore unknown keys).
+
+**As implemented (B-D24, 1.18.0): auto-advance**, the rule of §4.5 (`Dwell`), `protocol_params.point_advance`
+`auto` (default; `space` = the above). The point starts once the homography passes the calibration's quality
+check; *usable* = that check passed and the scene video is not stalled. Estimator `stable_dwell_median`: `est` =
+per-axis median `gaze_2d` of the valid samples of the result window (the stable window, or when insufficient the
+`steadiest_window` by `raw_screen`), `window_*` = that window, `window_spread_px` = 2-D MAD of their `gaze_2d`
+(scene px). Insufficient without any window, or skipped (S): not trained, a row with empty `est` and model
+columns. Appended to `calib_points.csv`: `dwell_s, n_stable, insufficient, threshold_deg` (the profile
+entry gets the estimator fields only, as above).
 
 ---
 
@@ -369,7 +454,9 @@ Detect by `session_meta.session_kind`. Panels:
 - Compat shim: write `trial_events.csv` with `trial_number=order_idx, cpd='', side=target_name,
   start/end=collect window (s), result=REC|DISCARDED, stim_x/stim_y=target, eval_source='Sol',
   trial_type='acc_target'|'calib_point'|'drift_check'` so the current timeline (`playback_engine.py:93`)
-  shows the points before the new mode exists.
+  shows the points before the new mode exists. *As implemented (B-D15, ACC):* start/end in PC epoch seconds,
+  one row per recorded or discarded point. Open issue: the current replayer (`playback_engine.load_session`)
+  refuses a folder without a video and its timestamp file, and an ACC folder has no video before Tier 2 (§5).
 
 ---
 
@@ -400,7 +487,10 @@ tools/calib_replay/
 
 **Centroid estimators (`points.py`)** — `legacy30` (mean of the 30 render-frame samples, today's definition),
 `all_mean`, `all_median`, `trimmed20`, `valid_only` (gaze2d_valid & both eyes NORMAL), `fixation` (longest
-I-VT fixation in the window, velocity computed with proper geometry, not the 0.05 deg/px column).
+I-VT fixation in the window, velocity computed with proper geometry, not the 0.05 deg/px column),
+`steadiest_1s_median` (§4.6, `ntuh/sol/stability.py`, the CAL default since 1.17.0), `stable_dwell_median`
+(§4.6, CAL under auto-advance, the default since 1.18.0; ACC's equivalent is `*_valid_median_*` over the
+stable window, §4.5).
 
 **Model zoo (`models.py`)** — each is `fit(list[(gaze_xy, target_xy)]) -> Model`, `Model.predict(xy)`:
 | key | description |

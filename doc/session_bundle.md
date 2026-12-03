@@ -58,7 +58,8 @@ Required files per kind, as the check tool enforces them
 | `webcam_calibration` | `session_meta.json`, `events.csv`, `console.log`, `webcam_calib_samples.csv`, `webcam_calib_points.csv` | |
 | `verify_gaze` | `session_meta.json`, `events.csv`, `console.log` | |
 
-A `crashed` session also needs `crash_log.txt`.
+A `crashed` session also needs `crash_log.txt`. A folder with `bundle.version` 2 also needs the
+[bundle v2 files](#bundle-v2-replayable) of its kind (`BUNDLE_V2_FILES`), whatever its status.
 
 ## `session_meta.json`
 
@@ -86,8 +87,10 @@ A `crashed` session also needs `crash_log.txt`.
 | `display` | `screen_w_px`, `screen_h_px`, `screen_width_cm`, `view_dist_cm`, `dpi_scale`, `subject_monitor_index`, `tester_monitor_index` |
 | `mapping` | `gaze_method` (2D; `3D` only in sessions recorded before 1.15.0), `gaze_smooth`, `pose_smooth`, `eval_source` |
 | `protocol_params` | VA: `pass_dur_s`, `stim_dur_s`, `catch_enabled`, `catch_trials`, `quality_gate_enabled`, `quality_gate_threshold_pct`, `radius_px`. VF: the quality gate and every `vf_*` setting. Accuracy test: `n_targets_planned`, `samples_per_point_render_frames`, ring layout. Calibration run: `offset_mode`, `n_points_planned`, `samples_per_point_render_frames`, `target_display_size_px` |
+| `target` | *1.19.0*, accuracy test and Sol 2D calibration run: the target shown. `kind` (`ring` / `image` / `gif`), `file` (file name), `sha256` (of the file), `size_deg`, `size_px` (longest edge; the ring: 52), `n_frames`, `center_dot`, and for a picture that could not be used `fallback` (`target_image_missing` / `target_image_unreadable`) and `requested_file`. `file`, `sha256`, `size_deg` are `null` for the ring |
 | `config` | The full settings the test ran with |
-| `bundle` | `version` (1) and `files`: every file in the folder with its `sha256` and `bytes`, except `session_meta.json` itself |
+| `bundle` | `version` (1; 2 for a kind that writes the [v2 files](#bundle-v2-replayable)) and `files`: every file in the folder with its `sha256` and `bytes`, except `session_meta.json` itself |
+| `streams` | Bundle v2: per sample file `rows` written, `failed` (rows that could not be written) and, for `sol_gaze_data.csv`, `sdk_samples_received` |
 
 A name that cannot be parsed (for example `anonymous`) gives `null` codes; `user_name_legacy` still
 holds what was typed. `display`, `mapping`, `protocol_params` and `config` are read again at the end
@@ -182,6 +185,36 @@ older profile was still in place, these fields described that older file.
 scene-camera px in camera mode (`protocol_params.offset_mode`). A point skipped for lack of a
 homography has a row with empty model columns.
 
+*1.17.0* appends, at the end of each row (bundle v2):
+
+| Column | Meaning |
+|--------|---------|
+| `collect_start_ms`, `collect_end_ms` | The collect window, PC clock (ms since 1970; SPACE to the point's end) |
+| `n_render_samples`, `n_sdk_samples`, `n_sdk_valid` | Render-frame samples (= `n`), Sol SDK samples, and the SDK samples that are valid (`gaze_2d` valid and both eyes NORMAL) |
+| `estimator` | `steadiest_1s_median` or `legacy_30frame_mean` (setting *Point Estimate*) |
+| `est_x`, `est_y` | The point's raw `gaze_2d` by that estimator, scene-camera px. `used` is this value mapped to the screen (screen mode) or this value (camera mode) |
+| `window_start_sdk_ms`, `window_end_sdk_ms`, `window_n`, `window_spread_px` | `steadiest_1s_median` only: the chosen window (Sol device clock, = `sdk_timestamp_ms`), its valid samples, and their spread (median distance to their median, px) |
+
+Since 1.17.0 the point collects `calib_collect_s` seconds (default 3.0; at least 30 render frames) and,
+by default, is the median of the steadiest valid second (`ntuh/sol/stability.py`;
+`doc/dev/LOGGING_SPEC.md` 4.6). Before, it was the mean of the first 30 render-frame samples
+(`legacy_30frame_mean`, still selectable: the mean of the first 30 of them). A point with no steady
+valid second is not accepted: no row, a `collect_discard` event (`reason: no_steady_window`), and the
+operator presses SPACE again. `n`, `mean`, `median`, `sd` are over all render-frame samples of the
+window (about 90 instead of 30). The profile keeps the same per point: each entry of
+`model.calibration_points` gains `estimator`, `est_x`, `est_y` and the `window_*` fields.
+
+*1.18.0* appends `dwell_s, n_stable, insufficient, threshold_deg` (auto-advance, *Point Advance* `auto`,
+the default; empty under `space`). The point then starts by itself and ends by `stability.Dwell`
+(`doc/dev/LOGGING_SPEC.md` 4.6): `estimator` = `stable_dwell_median`, `est` = the median `gaze_2d` of
+the valid samples of the stable second, `window_*` = that second (`window_spread_px`: their 2-D MAD,
+scene-camera px). `dwell_s` = usable time spent on the point (Sol device clock), `n_stable` = valid
+samples of the stable second (0 when insufficient), `insufficient` = 1 when *Max per Point* passed
+first (the point then uses the steadiest valid second, or, without one, is not trained: empty model
+and `est` columns), `threshold_deg` = *Stable Spread*. A point skipped with S has a row with empty
+model and `est` columns. `protocol_params` gains `point_advance`, `stable_s`, `max_dwell_s`,
+`threshold_deg` (both kinds of session).
+
 ## Webcam calibration runs
 
 *calibration 1.4.0.* Every run of the calibration program writes a folder of its own, also when it
@@ -225,6 +258,39 @@ webcam profile it used (role `webcam`, copied to `calib_profiles/`), and `verify
 (drawn) and `frames_gaze_on_screen` (frames with the gaze dot on the screen). Verify Gaze computes no
 offset per target. `mapping.gaze_method` is `webcam`.
 
+## Bundle v2 (replayable)
+
+*1.12.0, accuracy test.* Every sample and homography the test used, so each number of the report can
+be computed again from the folder and other calibration methods can be tried on the same data
+(contract: `doc/dev/LOGGING_SPEC.md` 4.1-4.5, 7.2).
+
+*1.17.0, Sol 2D calibration run:* `sol_gaze_data.csv` and `homography_log.csv` as below (`phase`
+`collecting` while a point collects; `target_idx` = the `point_idx` of `calib_points.csv` the samples
+belong to; `homography_log.csv` `source` = `inprocess`: one row whenever the calibration's own
+homography or its strict validity changes), plus the appended `calib_points.csv` columns above. No
+`targets.csv`, `points.csv` or `trial_events.csv`. R1 of `tools/check_accuracy_replay.py` applies to
+these two files (`check_r1`); the tool itself reads accuracy folders only.
+
+| File | Content |
+|------|---------|
+| `sol_gaze_data.csv` | One row per Sol SDK sample (about 120 per second). The 14 columns of the VA file first, then `sdk_timestamp_ms`, `gaze2d_valid`, `raw_screen_x/y` (raw gaze through the homography), `corr_screen_x/y` (plus our offset), `h_id`, `h_state`, `scene_age_ms`, `phase` (`idle` / `collecting`), `target_idx`, `left/right_pupil2d_x/y`, `sample_idx`. `mapped_gaze_x/y` = `corr_screen`. Empty cell = no value |
+| `homography_log.csv` | One row per homography the test held (each message of the Sol child, the cached one it started from, a child crash): `pc_timestamp_ms, h_id, source, valid, strict_valid, frame_age_ms, n_markers, marker_ids, h00 ... h22` (image -> screen) |
+| `targets.csv` | `target_idx, name, group, ecc_deg, x, y, repeat_idx, order_idx` |
+| `points.csv` | One row per recorded point: the `accuracy_data.csv` columns (unchanged headline: mean of 30 render-frame samples), then `target_idx, repeat_idx, collect_start_ms, collect_end_ms, n_render_samples, n_sdk_samples, n_sdk_valid, h_state_mix`, the medians of the SDK samples of the collect window (`raw/corr_median_x/y`, `err_raw/corr_median_deg`) and the same over the valid ones only (`raw/corr_valid_median_x/y`, `err_raw/corr_valid_median_deg`; valid = `gaze_2d` valid and both eyes NORMAL) |
+| `points.csv`, *1.18.0* | Auto-advance (*Accuracy Test Advance* `auto`, the default): the headline is the mean of the **last** 30 render-frame samples before the point ended; the medians, `n_sdk_samples`, `n_sdk_valid` and `h_state_mix` are over the point's stable second (insufficient: its steadiest valid second; none: counts 0, medians empty), so `corr_valid_median_*` / `err_corr_valid_median_deg` are the result from stable data only. Appended: `dwell_s`, `n_stable`, `insufficient`, `threshold_deg` (empty under `space`). `collect_start_ms` = the target appeared (or R), `collect_end_ms` = the point ended |
+| `trial_events.csv` | The VA columns, one row per recorded (`REC`) or discarded (`DISCARDED`) point: `trial_number` = target index, `side` = target name, start / end = collect window (seconds), `stim_x/y` = target, `trial_type` = `acc_target` |
+
+`python tools/check_accuracy_replay.py <accuracy session folder>` recomputes the folder from its own
+files (LOGGING_SPEC 8): R1 `raw_screen` from the raw gaze and the logged homography, R2 `corr_screen`
+from `calib_profile_snapshot.json` (or `corr` = `raw` without a profile), R3 the `points.csv` /
+`accuracy_data.csv` headline from the samples `collect_end` lists (*1.18.0*, auto-advance: the last 30
+render-frame samples before the point ended). It prints, per check, how many rows
+or points it compared and the largest difference in px; PASS at 1e-6 px. Exit code 0 when all pass.
+
+`accuracy_report.json` → `meta` gains `session_id`. The files are written by background threads; the
+test never waits for the disk. The replayer of today opens a folder only when it has a video, which an
+accuracy-test folder does not have yet.
+
 ## Result files
 
 *1.9.0.*
@@ -261,9 +327,19 @@ detail_json`. `pc_timestamp_ms` is the PC clock in milliseconds since 1970, the 
 | `gate_override` | SPACE started a VA trial before the signal was stable | `trial`, `waited_s`, `threshold_pct`, `sol_valid_pct`, `webcam_valid_pct` |
 | `abort` | Q, ESC or the window was closed | `key`, `where`, `trial` or `target_idx` |
 | `exception` | An exception was caught | `where`, `error` |
+| `target_image_missing`, `target_image_unreadable` | *1.19.0*. Accuracy test / calibration run: the chosen target picture was not found or could not be decoded; the ring is shown instead | `file`, `fallback` (`ring`) |
 | `scene_stall` | Accuracy test: SPACE while the scene video was stalled | `scene_age_s` |
 | `collect_discard` | Accuracy test: a point was dropped because the scene stalled while collecting | `n_discarded` |
-| `collect_end`, `point_skipped` | *1.9.0*. Calibration run: a point was recorded, or skipped for lack of a homography | `n`, `n_valid` |
+| `collect_end`, `point_skipped` | *1.9.0*. Calibration run: a point was recorded, or skipped for lack of a homography | `n`, `n_valid`; *1.17.0*: `n_sdk_samples`, `n_sdk_valid`, `h_id` (the homography `used` was mapped through) |
+| `collect_start`, `collect_discard` | *1.17.0*. Calibration run: SPACE opened a point's collection / the point had no steady valid second and was not accepted | discard: `reason` (`no_steady_window`), `n_sdk_samples`, `n_sdk_valid` |
+| `gate_check` | *1.12.0*. Accuracy test start: the calibration gate's decision and the Sol built-in calibration confirmation | `status`, `message`, `condition`, `operator_code`, `time`; `sol_builtin_calibration` = the same block as in `session_meta.json` (`source`, `confirmed`, `performed_at`, `chronus_participant`) |
+| `target_show` | *1.12.0*. Accuracy test: a target appeared (columns `target_idx`, `target_name`, `x`, `y`) | |
+| `space_pressed` | *1.12.0*. Accuracy test: every SPACE | `accepted`, `reject_reason` (`already_collecting`, `stale`, `no_homography`) |
+| `collect_start`, `collect_end` | *1.12.0*. Accuracy test: a point's collect window opened / the point was recorded | end: `n_render_samples`, `n_sdk_samples`, `n_sdk_valid`, `render_samples` (`[[sample_idx, h_id], ...]`: the SDK sample and homography each of the 30 averaged samples used) |
+| `point_auto_advance`, `point_insufficient` | *1.18.0*. Auto-advance (calibration and accuracy test): the point ended with a stable second / after *Max per Point* without one. Followed by the point's usual `collect_end` (or, calibration, `point_skipped` / no event when it is not trained) | `dwell_s`, `n_stable`, `insufficient`, `threshold_deg`, `spread_deg` (of the last second seen) |
+| `point_retry`, `point_skip` | *1.18.0*. Auto-advance: the operator pressed R (the point starts again: a new `collect_start`) or S (the next point follows). Accuracy test: a `DISCARDED` row in `trial_events.csv` | as above |
+| `collect_start` | *1.18.0*. Auto-advance: the point started by itself | `mode`: `auto` |
+| `h_state_change` | *1.12.0*. Accuracy test: Homography LIVE / CACHED / STALE / WAITING changed | `from`, `to` |
 | `profile_mirrored` | Webcam calibration run: the saved profile was copied to `VA_center_opt/calibration_profiles/` | `path`, `error` |
 | `calib_trained`, `calib_saved` | *1.9.0*. Calibration run: the model was trained; the profile was saved or not | `trained`, `n_points`, mean leave-one-out errors / `saved`, `path`, `error` |
 | `worker_crash`, `worker_respawn`, `worker_failed`, `worker_connected` | Accuracy test: the Sol child process crashed, was restarted, could not recover, (re)connected | `exit_code` |
@@ -370,7 +446,8 @@ python tools/rescore_session.py <session folder> [--out <folder>]
 ## Compatibility
 
 - Bundle v1 file names and columns never change. Bundle v2 (full-rate samples, homography log, scene
-  video) only adds files or appends columns, and raises `bundle.version` to 2.
+  video) only adds files or appends columns, and raises `bundle.version` to 2 (accuracy test since
+  1.12.0, Sol 2D calibration since 1.17.0). A folder of version 1 needs no v2 files to pass the check.
 - The **accuracy-test folder** is now created when the test starts and named after the start time. It
   used to be created with the report and named after the end time. `accuracy_report.json` →
   `meta.timestamp` is still the end time; the new `meta.started_at` is the start. An accuracy test
