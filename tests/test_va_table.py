@@ -14,9 +14,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from test_va_scoring import PATTERNS
 
+from ntuh.recording import recorder as rec_mod
 from ntuh.recording import session_bundle as sb
 from ntuh.vavf import va_scoring, va_table
 from ntuh.version import get_version
+from tools import check_session_bundle as chk
 from tools import va_results_table as tool
 
 FOLDER = "VA_s01_c3_sess1_20261118_100305"
@@ -438,8 +440,6 @@ def test_the_app_row_is_the_tool_row_of_the_same_session(bundle_app, kwargs, sta
     assert read_table(bundle_app / "VA_output" / va_table.TABLE_FILE) == [row]
     assert "Testname" not in (bundle.folder / va_table.ROW_FILE).read_text(encoding="utf-8-sig")
     assert not events(bundle)
-    bundle.finish("completed")
-    assert va_table.ROW_FILE in bundle.meta["bundle"]["files"]
 
 
 def test_the_row_has_the_running_version(bundle_app):
@@ -472,6 +472,54 @@ def test_the_table_gets_each_session_once(bundle_app):
     shutil.copytree(root / FOLDER, root / (FOLDER + " - copy"))       # copied by hand
     assert va_table.update_table(root) is None
     assert ids(bundle_app) == [FOLDER, SECOND]
+
+
+def test_an_old_session_is_not_read_again(bundle_app, monkeypatch):
+    root = bundle_app / "VA_output"
+    bundle = app_session(bundle_app)
+    va_table.record(bundle)
+    bundle.finish()
+    (root / FOLDER).rename(root / ("(012)" + FOLDER))       # the hospital's number makes no other test
+    va_table.record(app_session(bundle_app, "VA_Testname_sess1_20261118_110000", user_name="Testname"))
+    read, real = [], va_table._saved_row
+    monkeypatch.setattr(va_table, "_saved_row", lambda path: read.append(path.parent.name) or real(path))
+    before = (root / va_table.TABLE_FILE).read_bytes()
+    assert va_table.update_table(root) is None
+    assert va_table.record(app_session(bundle_app, SECOND)) is None
+    assert read == [] and (root / va_table.TABLE_FILE).read_bytes().startswith(before)
+    assert ids(bundle_app) == [FOLDER, "VA_[not-a-code]_sess1_20261118_110000", SECOND]
+
+
+def test_a_row_that_does_not_belong_to_its_folder_never_gets_in(bundle_app, capsys):
+    root = bundle_app / "VA_output"
+    va_table.record(app_session(bundle_app))
+    good = (root / FOLDER / va_table.ROW_FILE).read_text(encoding="utf-8-sig")
+    (root / va_table.TABLE_FILE).unlink()
+    for name, text in (("VA_s01_c3_sess4_20261118_120000", good),                       # copied from another test
+                       ("VA_s01_c3_sess5_20261118_120000", good.replace(FOLDER, "Testname")),
+                       ("VA_s01_c3_sess6_20261118_120000",
+                        good.replace(FOLDER, "VA_s01_c3_sess6_20261118_120000").replace(",s01,", ",Testname,")),
+                       ("Testname", good)):                                              # not a test's folder
+        (root / name).mkdir()
+        (root / name / va_table.ROW_FILE).write_text(text, encoding="utf-8-sig", newline="")
+    capsys.readouterr()
+    assert va_table.record(app_session(bundle_app, SECOND)) is None
+    assert ids(bundle_app) == [FOLDER, SECOND]
+    assert "Testname" not in (root / va_table.TABLE_FILE).read_text(encoding="utf-8-sig")
+    assert capsys.readouterr().out.count("[VA table] skipped") == 4
+
+
+def test_the_code_of_the_session_record_belongs_to_the_folder(bundle_app, monkeypatch):
+    """A User Name that is no code, with the code from the start screen; the table was open."""
+    name = "VA_Testname_sess1_20261118_100305"
+    bundle = sb.start(bundle_app / "VA_output" / name, "va", user_name="Testname", identity={"subject_code": "s01"})
+    write_table(bundle.folder / "trial_events.csv", table(EXAMPLE))
+    with monkeypatch.context() as m:
+        locked(m)
+        assert va_table.record(bundle) == va_table.TABLE_OPEN
+    assert va_table.update_table(bundle_app / "VA_output") is None
+    row, = read_table(bundle_app / "VA_output" / va_table.TABLE_FILE)
+    assert (row["participant_code"], row["session_id"]) == ("s01", "VA_[not-a-code]_sess1_20261118_100305")
 
 
 def test_two_tests_under_names_that_are_not_codes_are_both_kept(bundle_app):
@@ -541,19 +589,38 @@ def test_a_table_with_other_columns_is_left_alone(bundle_app, capsys, content):
     assert "columns" in capsys.readouterr().out and "columns" in events(bundle)[0]["detail_json"]
 
 
+def test_a_damaged_table_is_left_alone(bundle_app, capsys):
+    """An unfinished quoted cell takes everything after it: a row added there could not be read."""
+    root = bundle_app / "VA_output"
+    va_table.record(app_session(bundle_app))
+    header, row = (root / va_table.TABLE_FILE).read_bytes().splitlines()
+    for damaged in (header + b",note\r\n" + row + b',"unfinished\r\n',
+                    header + b",note\r\n" + row + b',"unfinished\r\n' + row + b',"a note"\r\n'):
+        (root / va_table.TABLE_FILE).write_bytes(damaged)
+        bundle = app_session(bundle_app, SECOND)
+        assert va_table.record(bundle) == va_table.TABLE_NOT_UPDATED
+        assert (root / va_table.TABLE_FILE).read_bytes() == damaged
+        assert "damaged" in capsys.readouterr().out and "damaged" in events(bundle)[0]["detail_json"]
+    (root / va_table.TABLE_FILE).rename(root / "old.csv")
+    assert va_table.record(app_session(bundle_app, SECOND)) is None
+    assert ids(bundle_app) == [FOLDER, SECOND]
+
+
 def test_a_damaged_row_file_does_not_block_the_others(bundle_app, capsys):
     root = bundle_app / "VA_output"
     va_table.record(app_session(bundle_app))
     good = (root / FOLDER / va_table.ROW_FILE).read_bytes()
     (root / va_table.TABLE_FILE).unlink()
-    for name, data in (("a_empty", b""), ("b_cut", good[:-5]), ("c_binary", b"\xff\x00\x81" * 9),
-                       ("d_other", b"x,y\r\n1,2\r\n"), ("e_two", good + good.split(b"\r\n")[1] + b"\r\n")):
+    names = [f"VA_s01_c3_sess{n}_20261118_12000{n}" for n in range(3, 9)]
+    for name, data in zip(names, (b"", good[:-5], b"\xff\x00\x81" * 9, b"x,y\r\n1,2\r\n",
+                                  good + good.split(b"\r\n")[1] + b"\r\n")):
         (root / name).mkdir()
         (root / name / va_table.ROW_FILE).write_bytes(data)
-    (root / "f_folder" / va_table.ROW_FILE).mkdir(parents=True)
+    (root / names[-1] / va_table.ROW_FILE).mkdir(parents=True)
     assert va_table.record(app_session(bundle_app, SECOND)) is None
     assert ids(bundle_app) == [FOLDER, SECOND]
-    assert "b_cut" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert all(name in out for name in names)
 
 
 def test_record_never_raises(bundle_app, monkeypatch, capsys):
@@ -566,18 +633,96 @@ def test_record_never_raises(bundle_app, monkeypatch, capsys):
     assert "broken" in capsys.readouterr().out and "broken" in events(bundle)[0]["detail_json"]
 
 
-def test_a_row_file_that_cannot_be_written_is_no_line_on_the_screen(bundle_app, capsys):
+def test_a_row_that_cannot_be_saved_in_its_folder_still_reaches_the_table(bundle_app, capsys, monkeypatch):
     bundle = app_session(bundle_app)
     (bundle.folder / va_table.ROW_FILE).mkdir()
-    assert va_table.record(bundle) is None
+    assert va_table.record(bundle) is None                      # the numbers are in the table: no line
+    assert ids(bundle_app) == [FOLDER]
     assert va_table.ROW_FILE in capsys.readouterr().out and len(events(bundle)) == 1
+    bundle = app_session(bundle_app, SECOND)
+    (bundle.folder / va_table.ROW_FILE).mkdir()
+    locked(monkeypatch)                                         # neither: closing Excel would not bring it back
+    assert va_table.record(bundle) == va_table.TABLE_NOT_UPDATED
+    assert ids(bundle_app) == [FOLDER] and len(events(bundle)) == 2
 
 
-def test_the_va_test_records_the_row_after_the_result_and_shows_its_line():
+# ---------- the end of a test: the flow, the real recorder and the real session bundle ----------
+@pytest.fixture
+def flow(load_functions):
+    """(close_recording, result_screen_lines) of ntuh/flows/va_test.py, which itself needs pygame."""
+    return load_functions("ntuh/flows/va_test.py", ["close_recording", "result_screen_lines"],
+                          {"va_table": va_table, "va_scoring": va_scoring})
+
+
+def end_of_test(app_dir, close_recording, text, event=None, status="aborted"):
+    """What run_test() does from the first trial on, without its window and its gaze."""
+    recorder = rec_mod.Recorder(output_dir=str(app_dir / "VA_output"), subject_id="s01_c3")
+    bundle = sb.start(recorder.session_dir, "va", cfg={"user_name": "s01_c3", "subject_code": "s01",
+                                                       "condition_code": "C3", "va_threshold_rule": "highest_passed"})
+    trials = trials_of(text)
+    for i, (cpd, passed, kind) in enumerate(trials, start=1):
+        recorder.log_trial_event(i, cpd, "left", START + 10 * i, START + 10 * i + 5, "PASS" if passed else "FAIL",
+                                 960, 540, "Sol", kind)
+    quality(bundle.folder / "trial_events.csv", 91.04)
+    result = va_scoring.build_result(trials, "highest_passed", None, get_version("VA_center_opt"))
+    bundle.write_json(va_scoring.RESULT_FILE, result)
+    line = close_recording(recorder, bundle, None)
+    if event:
+        bundle.event("abort", key="q", **event)
+    bundle.finish(status, "operator_q" if event else None)
+    return bundle, result, line
+
+
+@pytest.mark.parametrize("text, event, status, n_trials, screen", [
+    ("", {"where": "quality_gate", "trial": 1}, "stopped_early", "0", ""),
+    ("", {"where": "trial", "trial": 1}, "stopped_early", "0", ""),
+    ("P2 P4 cF F6", {"where": "trial", "trial": 5}, "stopped_early", "3", ""),
+    ("P2 P4 cF P6 F8 F6 P4 P6 P8 F10 P8", None, "measured", "10", "Threshold: 8.00 cpd"),
+], ids=["q_at_the_gate", "q_in_the_first_trial", "q_after_trials", "finished"])
+def test_every_end_of_a_test_gives_its_row(bundle_app, flow, text, event, status, n_trials, screen):
+    bundle, result, line = end_of_test(bundle_app, flow[0], text, event, "aborted" if event else "completed")
+    row, = read_table(bundle.folder / va_table.ROW_FILE)
+    assert (line, row["status"], row["check"], row["n_trials"], row["source"]) == (None, status, "ok", n_trials, "test")
+    assert row["result_screen"] == screen and (event or flow[1](result, line)[0] == screen)
+    assert read_table(bundle_app / "VA_output" / va_table.TABLE_FILE) == [row]
+    assert {**tool.read_test(bundle.folder / "trial_events.csv", 1).row, "source": "test"} == row
+    assert chk.check_session(bundle.folder)["verdict"] == "PASS"
+
+
+def test_a_row_saved_again_by_excel_does_not_fail_the_session(bundle_app, flow):
+    bundle, _, _ = end_of_test(bundle_app, flow[0], EXAMPLE, status="completed")
+    path = bundle.folder / va_table.ROW_FILE
+    path.write_bytes(path.read_bytes().replace(b"2026-", b"2026/"))
+    checked = chk.check_session(bundle.folder)
+    assert (checked["verdict"], checked["reasons"]) == ("PASS", [])
+    assert va_table.ROW_FILE not in bundle.meta["bundle"]["files"]
+    assert {"trial_events.csv", "va_result.json"} <= set(bundle.meta["bundle"]["files"])
+
+
+def test_the_table_line_is_on_the_result_screen(flow):
+    result = va_scoring.build_result(trials_of(EXAMPLE))
+    lines = va_scoring.result_lines(result)
+    assert flow[1](result, None) == lines + ["Press Q to Exit"]
+    for line in (va_table.TABLE_OPEN, va_table.TABLE_NOT_UPDATED):
+        assert flow[1](result, line) == lines + [line, "Press Q to Exit"]
+
+
+def test_the_recording_is_closed_before_the_table_and_the_bundle_after_it(flow, monkeypatch):
+    order = []
+
+    class Fake:
+        def close(self, on_wait=None): order.append(("close", on_wait))
+    monkeypatch.setattr(va_table, "record", lambda bundle: order.append(("record", bundle)) or "line")
+    assert flow[0](Fake(), "bundle", "on_wait") == "line"
+    assert order == [("close", "on_wait"), ("record", "bundle")]
+
+    # ... and all three ends of run_test() go through it.
     source = (va_table.Path(__file__).resolve().parents[1] / "ntuh" / "flows" / "va_test.py").read_text(encoding="utf-8")
-    func = next(n for n in ast.walk(ast.parse(source))
-                if isinstance(n, ast.FunctionDef) and n.name == "save_va_result")
-    calls = [c.func.attr for c in sorted((n for n in ast.walk(func) if isinstance(n, ast.Call)),
-                                         key=lambda c: c.lineno) if isinstance(c.func, ast.Attribute)]
-    assert calls.index("write_json") < calls.index("record")
-    assert "result, table_line = save_va_result()" in source
+    run_test = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == "run_test")
+    calls = sorted((n.lineno, ast.unparse(n.func)) for n in ast.walk(run_test) if isinstance(n, ast.Call))
+    steps = [name for _, name in calls if name in ("save_va_result", "close_recording", "result_screen_lines",
+                                                   "recorder.close", "bundle.finish", "va_table.record")]
+    stopped = ["save_va_result", "close_recording", "bundle.finish"]
+    finished = ["save_va_result", "close_recording", "result_screen_lines",
+                "recorder.close", "bundle.finish"]          # this last close() finds it closed already
+    assert steps == stopped * 2 + finished

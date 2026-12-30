@@ -40,6 +40,9 @@ META_FILE = "session_meta.json"
 EVENTS_FILE = "events.csv"
 CONSOLE_FILE = "console.log"
 CRASH_FILE = "crash_log.txt"
+# Not in the file manifest: the file that holds it, and the row of the VA result table, which a
+# person opens in Excel and may save again. That row is a copy of files that are in the manifest.
+NOT_IN_MANIFEST = (META_FILE, "va_result.csv")
 # Files every finished session of a kind must have besides session_meta.json; the check tool
 # (tools/check_session_bundle.py) and doc/session_bundle.md follow this table.
 REQUIRED_FILES = {
@@ -661,7 +664,7 @@ class SessionBundle:
     def _manifest(self):
         files = {}
         for p in sorted(self.folder.rglob("*")):
-            if not p.is_file() or p.name == META_FILE or p.suffix == ".tmp":
+            if not p.is_file() or p.name in NOT_IN_MANIFEST or p.suffix == ".tmp":
                 continue
             rel = p.relative_to(self.folder).as_posix()
             try:

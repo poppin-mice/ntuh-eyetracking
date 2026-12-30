@@ -399,20 +399,33 @@ def write_csv(path, rows, columns=COLUMNS):
 
 
 # ---------- the app: one test ----------
+def _test_of(name):
+    """The test that a folder name or a session_id of the table names, without the hospital's number
+    in front of it; "" for any other name."""
+    return re.sub(r"^\(\d+\)", "", identity(name)["session_id"])
+
+
 def _saved_row(path):
-    """The row in a va_result.csv; ValueError when the file is not one whole row."""
+    """The row in the va_result.csv of a session folder; ValueError when the file is not one whole
+    row, or is the row of another folder."""
     text = _decode(path.read_bytes(), "replace")
     rows = list(csv.DictReader(io.StringIO(text, newline="")))
     if (len(rows) != 1 or not text.endswith(("\r", "\n")) or None in rows[0] or None in rows[0].values()
             or not rows[0].get("session_id")):
         raise ValueError("not one whole row")
+    folder = path.parent.name
+    ident = identity(folder, beside(path.with_name(TRIALS_FILE), META_FILE))
+    if (not _test_of(folder) or _test_of(rows[0]["session_id"]) != _test_of(folder)
+            or rows[0].get("participant_code") != ident["participant_code"]):
+        raise ValueError("not the row of this folder")
     return rows[0]
 
 
-def update_table(root):
-    """Add to root/VA_results_all_tests.csv the row of every session folder under root that it does
-    not have yet. It only appends: what a person wrote in the table stays. None when done, else why
-    the table was left as it is (TABLE_OPEN when it may not be written to)."""
+def update_table(root, own=None):
+    """Add to root/VA_results_all_tests.csv `own`, the row of the test that just ended, and the row of
+    every session folder under root whose test it does not have yet. It only appends: what a person
+    wrote in the table stays. None when done, else why the table was left as it is (TABLE_OPEN when
+    it may not be written to)."""
     table = Path(root) / TABLE_FILE
     try:
         try:
@@ -421,27 +434,29 @@ def update_table(root):
             old = b""
         have = set()
         if old:
-            lines = csv.reader(io.StringIO(_decode(old, "replace"), newline=""))
+            lines = csv.reader(io.StringIO(_decode(old, "replace"), newline=""), strict=True)
             header = next(lines, [])
             if old.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) or header[:len(COLUMNS)] != list(COLUMNS):
                 return (f"{TABLE_FILE} has other columns or another format than this version writes; "
                         "rename it and a new one is made")
             at = COLUMNS.index("session_id")
-            have = {r[at] for r in lines if len(r) > at}
+            have = {_test_of(r[at]) for r in lines if len(r) > at} - {""}
 
-        found = []
+        new = []
+        if own and _test_of(own["session_id"]) not in have:
+            new.append(own)
+            have.add(_test_of(own["session_id"]))
         for path in Path(root).glob(f"*/{ROW_FILE}"):
+            if _test_of(path.parent.name) in have:              # not opened: the table has this test
+                continue
             try:
-                found.append(_saved_row(path))
+                new.append(_saved_row(path))
+                have.add(_test_of(path.parent.name))
             except (OSError, ValueError, csv.Error) as e:       # one damaged file never stops the others
                 print(f"[VA table] skipped {path.parent.name}/{ROW_FILE}: {e}")
-        new = []
-        for r in sorted(found, key=lambda r: [r.get(c, "") for c in ("test_date", "test_time", "session_id")]):
-            if r["session_id"] not in have:
-                have.add(r["session_id"])
-                new.append(r)
         if not new:
             return None
+        new.sort(key=lambda r: [r.get(c, "") for c in ("test_date", "test_time", "session_id")])
 
         out = io.StringIO(newline="")
         writer = csv.writer(out)
@@ -457,28 +472,33 @@ def update_table(root):
             f.write(data)
     except PermissionError:                     # Excel holds the file it has open
         return TABLE_OPEN
-    except (OSError, csv.Error) as e:
+    except csv.Error as e:                      # a row added after an unfinished cell could not be read
+        return f"{TABLE_FILE} is damaged ({e}); repair it, or rename it and a new one is made"
+    except OSError as e:
         return f"{type(e).__name__}: {e}"
     return None
 
 
 def record(bundle):
-    """Called by the VA test once va_result.json is written: va_result.csv in the session folder and
-    its row in the table beside that folder. None, or the line for the result screen. Practice mode
-    (no folder) writes nothing. It never raises: the table must not cost a test or its recording."""
+    """Called by the VA test once the recorder has closed its files: va_result.csv in the session
+    folder and the same row in the table beside that folder. None, or the line for the result screen.
+    Practice mode (no folder) writes nothing. It never raises: the table must not cost a test."""
+    saved = False
     try:
         if bundle.folder is None:
             return None
         path = bundle.folder / TRIALS_FILE
         _, out = score(path, *read_trials(path), beside(path, META_FILE))
         out["source"] = "test"
-        if not bundle.write_csv(ROW_FILE, COLUMNS, [_cells(out, COLUMNS)]):     # it has said why
+        saved = bundle.write_csv(ROW_FILE, COLUMNS, [_cells(out, COLUMNS)])
+        if not saved:                           # it has said why; the row still goes into the table
             bundle.event("va_table_not_updated", reason=f"{ROW_FILE} could not be written")
-        reason = update_table(bundle.folder.parent)
+        reason = update_table(bundle.folder.parent, out)
     except Exception as e:
         reason = f"{type(e).__name__}: {e}"
     if reason is None:
         return None
     print(f"[VA table] not updated: {reason}")
     bundle.event("va_table_not_updated", reason=reason)
-    return TABLE_OPEN if reason == TABLE_OPEN else TABLE_NOT_UPDATED
+    # "close the table" helps only when the next test finds the row in the session folder
+    return TABLE_OPEN if saved and reason == TABLE_OPEN else TABLE_NOT_UPDATED
