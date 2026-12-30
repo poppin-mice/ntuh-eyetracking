@@ -3,12 +3,14 @@
 never counts a test twice, never touches its input and never lets a typed name out.
 Synthetic runs, names and participant codes only.
 """
+import builtins
 import csv
+import io
 import json
 import shutil
 
 import pytest
-from test_va_table import COLUMNS_10, EXAMPLE, FOLDER, quality, session, table, trials_of, write_table
+from test_va_table import COLUMNS_10, EXAMPLE, FOLDER, START, quality, session, table, trials_of, write_table
 
 from ntuh.vavf import va_scoring, va_table
 from ntuh.version import get_version
@@ -48,6 +50,26 @@ def save_result(path, text=EXAMPLE, rule=None, **changes):
 def save_meta(path, **blocks):
     """The session_meta.json of a VA session, as far as the tool reads it."""
     (path.parent / "session_meta.json").write_text(json.dumps({"session_kind": "va", **blocks}), encoding="utf-8")
+
+
+def excel_copy(path, rows, encoding="cp950", start=None):
+    """The same trials saved again by Excel: whole seconds, or the start times given as `start`."""
+    rows = [rows[0]] + [r[:3] + [start or str(round(float(r[3]))), start or str(round(float(r[4])))] + r[5:]
+                        for r in rows[1:]]
+    return write_table(path, rows, encoding)
+
+
+@pytest.fixture
+def opened(monkeypatch):
+    """The names of all files opened from here on."""
+    names, real = [], io.open
+
+    def spy(file, *args, **kwargs):
+        names.append(str(file))
+        return real(file, *args, **kwargs)
+    monkeypatch.setattr(builtins, "open", spy)
+    monkeypatch.setattr(io, "open", spy)
+    return names
 
 
 # ---------- the table ----------
@@ -107,6 +129,14 @@ def test_usage_errors(tmp_path, capsys):
     assert tool.main([str(tmp_path / "data"), "--out", str(tmp_path / "file")]) == 2     # cannot be written
 
 
+def test_the_output_never_goes_beside_a_named_file(tmp_path, capsys):
+    loose = write_table(tmp_path / "downloads" / "trial_events (1).csv", table(EXAMPLE))
+    before = snapshot(tmp_path)
+    assert tool.main([str(loose), "--out", str(loose.parent)]) == 2
+    assert "outside" in capsys.readouterr().err and snapshot(tmp_path) == before
+    assert tool.main([str(loose), "--out", str(loose.parent / "out")]) == 0
+
+
 # ---------- which files ----------
 def test_a_session_folder_is_not_searched_further(tmp_path):
     path = session(tmp_path / "data")
@@ -125,16 +155,130 @@ def test_loose_files_are_found_by_name_or_by_columns(tmp_path, capsys):
     (data / "Testname list.xlsx").write_bytes(b"PK\x03\x04")                     # somebody's other workbook
     (data / "~$trial_events (2).xlsx").write_bytes(b"lock")
     (data / "trial_events.mp4").write_bytes(b"video")
-    (data / "VA_s03_sess1_20261119_100000").mkdir()                              # no trials were saved
     code, rows, local, _ = run(tmp_path, data)
     assert code == 1
     assert [(r["participant_code"], r["check"]) for r in rows] == [
         ("", "ok"), ("s02", "Excel workbook: need the CSV"), ("", "Excel workbook: need the CSV")]
     assert rows[0]["session_id"].startswith("file_") and rows[0]["test_time"] == "10:03:05"
-    assert sorted(r["note"] for r in local if not r["file"]) == [
-        "VA folder without trial_events.csv", "other Excel workbook, not read"]
-    out = capsys.readouterr().out
-    assert "1 VA folder without trial_events.csv" in out and "1 other Excel workbook, not read" in out
+    assert [r["note"] for r in local if not r["file"]] == ["other Excel workbook, not read"]
+    assert "1 other Excel workbook, not read" in capsys.readouterr().out
+
+
+def test_a_loose_file_does_not_hide_the_sessions_around_it(tmp_path):
+    data = tmp_path / "data"
+    write_table(data / "trial_events.csv", table("P2 P4 F6", start=1795000000.5))
+    write_table(data / "trial_events (1).csv", table(MEASURED, start=1795010000.5))
+    session(data)
+    session(data / "012", name="trial data", text="F2 F2 F2 F2", start=1795020000.5)      # no session folder either
+    session(data / "012" / "trial data", name="VA_s02_sess1_20261119_090000", text=MEASURED, start=1795050000.5)
+    code, rows, local, _ = run(tmp_path, data)
+    assert (code, len(rows), len(local)) == (0, 5, 5)
+    assert [r["status"] for r in rows if r["session_id"] == FOLDER] == ["floor"]
+    assert [r["participant_code"] for r in rows].count("s02") == 1
+
+
+def test_a_folder_with_a_session_record_is_a_session_whatever_its_name(tmp_path):
+    path = session(tmp_path / "data", name="012")
+    save_meta(path, session_id=FOLDER)
+    write_table(path.parent / "trial_events_old.csv", table(MEASURED))
+    assert [r["session_id"] for r in run(tmp_path, tmp_path / "data")[1]] == [FOLDER]
+
+
+def test_a_video_is_never_opened(tmp_path, capsys, opened):
+    data = tmp_path / "data"
+    write_table(data / "trial_events.csv", table(EXAMPLE))
+    for name in ("trial_events.mp4", "screen_record.mp4", "012/sol_video.mp4", f"{FOLDER}/webcam_video.mp4"):
+        (data / name).parent.mkdir(exist_ok=True)
+        (data / name).write_bytes(b"video")
+    del opened[:]
+    assert run(tmp_path, data)[0] == 1
+    out = tmp_path / "out2"
+    for name in ("screen_record.mp4", "trial_events.mp4"):                       # named directly: a usage error
+        assert tool.main([str(data / "trial_events.csv"), str(data / name), "--out", str(out)]) == 2
+        assert "video" in capsys.readouterr().err
+    assert opened and not [name for name in opened if name.endswith(".mp4")] and not out.exists()
+
+
+# ---------- tests without their trial file ----------
+def test_a_va_folder_without_its_trial_file_is_a_row(tmp_path, capsys):
+    """Tests of January 2026, before trial_events.csv existed. Also when there is nothing else."""
+    data = tmp_path / "data"
+    for name in ("VA_s03_sess1_20260119_100000", "(012)VA_Testname_sess1_20260120_100000"):
+        (data / name).mkdir(parents=True)
+        (data / name / "screen_record.mp4").write_bytes(b"video")
+    code, rows, local, _ = run(tmp_path, data)
+    assert code == 1
+    assert [(r["test_date"], r["participant_code"], r["status"], r["check"]) for r in rows] == [
+        ("2026-01-19", "s03", "not_scored", "no trial_events.csv in the folder"),
+        ("2026-01-20", "", "not_scored", "no trial_events.csv in the folder")]
+    assert [r["note"] for r in local] == ["not_scored: no trial_events.csv in the folder"] * 2
+    assert "0 trial files and 2 session folders without one: 2 rows" in capsys.readouterr().out
+
+
+def test_another_copy_has_the_trial_file(tmp_path):
+    name = "VA_s03_sess1_20261119_100000"
+    (tmp_path / "a" / name).mkdir(parents=True)
+    session(tmp_path / "b", name="(012)" + name)
+    (tmp_path / "c" / name).mkdir(parents=True)
+    session(tmp_path / "c" / name)                          # the folder was unpacked into another one
+    (tmp_path / "c" / name / FOLDER).rename(tmp_path / "c" / name / name)
+    code, rows, local, _ = run(tmp_path, *(tmp_path / d for d in "abc"))
+    assert (code, [(r["session_id"], r["status"]) for r in rows]) == (0, [("(012)" + name, "floor")])
+    assert sorted(r["note"] for r in local) == [
+        "copy of row 2", "copy of row 2: no trial_events.csv in the folder",
+        "copy of row 2: no trial_events.csv in the folder", "floor"]
+
+
+def test_a_damaged_file_says_more_than_no_file(tmp_path):
+    (tmp_path / "a" / FOLDER).mkdir(parents=True)
+    write_table(tmp_path / "b" / FOLDER / "trial_events.csv", [["nothing", "useful"]])
+    _, rows, _, _ = run(tmp_path, tmp_path / "a", tmp_path / "b")
+    assert [r["check"] for r in rows] == ["not a trial_events file"]
+
+
+# ---------- one bad file ----------
+def test_one_bad_file_never_ends_the_run(tmp_path, monkeypatch, capsys):
+    data = tmp_path / "data"
+    session(data)
+    session(data, name="VA_s02_sess1_20261119_090000")
+    write_table(data / "Testname.csv", table(MEASURED))
+    real = va_table.read_trials
+
+    def broken(path):
+        if "s02" in str(path) or "Testname" in str(path):
+            raise RuntimeError(f"broken: {path}")
+        return real(path)
+    monkeypatch.setattr(va_table, "read_trials", broken)
+    code, rows, local, _ = run(tmp_path, data)
+    assert (code, [(r["session_id"].split("_")[0], r["participant_code"], r["check"]) for r in rows]) == (1, [
+        ("VA", "s01", "ok"), ("VA", "s02", "unexpected error: RuntimeError"),
+        ("file", "", "unexpected error: RuntimeError")])                          # not the name in its message
+    assert len(local) == 3 and "broken" in capsys.readouterr().err
+
+
+def test_a_file_name_that_is_no_text_never_ends_the_run(tmp_path):
+    write_table(tmp_path / "data" / "x\udc80.csv", table(MEASURED))
+    code, _, local, _ = run(tmp_path, tmp_path / "data")
+    assert code == 0 and local[0]["path"].endswith("x\\udc80.csv")
+
+
+def test_a_csv_that_cannot_be_read_in_the_search_is_listed(tmp_path, monkeypatch, capsys):
+    data = tmp_path / "data"
+    session(data)
+    write_table(data / "locked.csv", table(MEASURED))
+    (data / "old mac.csv").write_bytes(b"\r".join(",".join(r).encode() for r in table(MEASURED, start=1795050000.5)))
+    real = va_table.has_trial_columns
+
+    def locked(path):
+        if path.name == "locked.csv":
+            raise PermissionError(13, "Permission denied")
+        return real(path)
+    monkeypatch.setattr(va_table, "has_trial_columns", locked)
+    code, rows, local, _ = run(tmp_path, data)
+    assert (code, [r["status"] for r in rows]) == (0, ["floor", "measured"])
+    assert [(r["note"], r["path"]) for r in local if not r["file"]] == [
+        ("the file could not be opened", str(data / "locked.csv"))]
+    assert "left out: 1 the file could not be opened" in capsys.readouterr().out
 
 
 def test_a_file_can_be_named_directly_and_is_read_once(tmp_path):
@@ -245,14 +389,113 @@ def test_a_damaged_copy_does_not_take_the_good_one_with_it(tmp_path):
         1, [("floor", "ok"), ("not_scored", "not a trial_events file")])
 
 
-def test_one_file_under_two_tests_scores_neither(tmp_path):
+@pytest.mark.parametrize("saved_again", [False, True])
+def test_the_same_trials_under_two_tests_score_neither(tmp_path, saved_again):
     """The trials of one test were copied into the folder of another one."""
-    session(tmp_path / "data")
-    session(tmp_path / "data", name="VA_s02_sess1_20261119_090000")
+    first = session(tmp_path / "data")
+    second = first.parents[1] / "VA_s02_sess1_20261119_090000" / "trial_events.csv"
+    excel_copy(second, table(EXAMPLE)) if saved_again else write_table(second, table(EXAMPLE))
     code, rows, _, _ = run(tmp_path, tmp_path / "data")
     assert code == 1
     assert [(r["participant_code"], r["check"]) for r in rows] == [
-        (code, "another test has exactly the same file") for code in ("s01", "s02")]
+        (code, "another test has exactly the same trials") for code in ("s01", "s02")]
+
+
+def _contradict(path, check):
+    """Make the files of a session contradict each other."""
+    if check == va_table.SAVED_DIFFERS:
+        save_result(path, EXAMPLE + " F2")
+    elif check == va_table.VALUES_DIFFER:
+        save_result(path, threshold_cpd=17.5)
+    else:
+        save_meta(path, session_id=FOLDER.replace("s01", "s02"), subject={"subject_code": "s02"})
+
+
+@pytest.mark.parametrize("copy", ["same_name", "no_name", "damaged", "other_trials"])
+@pytest.mark.parametrize("check", [va_table.SAVED_DIFFERS, va_table.VALUES_DIFFER, va_table.NAMES_DIFFER])
+def test_a_test_whose_files_contradict_each_other_is_not_saved_by_a_copy(tmp_path, check, copy):
+    _contradict(session(tmp_path / "b"), check)
+    quality(session(tmp_path / "a") if copy != "no_name" else
+            write_table(tmp_path / "a" / "012" / "trial_events.csv", table(EXAMPLE)), 91.0)
+    if copy == "damaged":
+        write_table(tmp_path / "b" / FOLDER / "trial_events.csv", [["nothing", "useful"]])
+        if check != va_table.NAMES_DIFFER:                  # without its trials there is nothing to contradict
+            return
+    if copy == "other_trials":
+        session(tmp_path / "a", text=MEASURED)
+    for order in ("ab", "ba"):
+        code, rows, local, _ = run(tmp_path, *(tmp_path / d for d in order))
+        assert code == 1 and {r["status"] for r in rows} == {"not_scored"}
+        assert check in {r["check"] for r in rows} and not any(r["highest_passed_cpd"] for r in rows)
+        assert all(r["run"] == "1" for r in rows)               # the test keeps its name
+        if copy == "no_name" or copy == "same_name" and check != va_table.NAMES_DIFFER:
+            assert len(rows) == 1 and [check in r["note"] for r in local] == [True, True]
+
+
+@pytest.mark.parametrize("codes", [("s01", "s02"), ("s01", None)])
+def test_other_participants_never_merge_also_without_a_test_name(tmp_path, codes):
+    """The code of a file without a test name comes from its session_meta.json."""
+    session(tmp_path / "a", name="VA_s01_sess1_20261118_100305")
+    nameless = session(tmp_path / "b", name="012")
+    if codes[1]:
+        save_meta(nameless, subject={"subject_code": codes[1]})
+    code, rows, _, _ = run(tmp_path, tmp_path / "a", tmp_path / "b")
+    if codes[1]:
+        assert (code, [(r["participant_code"], r["check"]) for r in rows]) == (1, [
+            (c, "another test has exactly the same trials") for c in codes])
+    else:
+        assert (code, [r["participant_code"] for r in rows]) == (0, ["s01"])
+
+
+def test_other_conditions_never_merge(tmp_path):
+    session(tmp_path / "a")
+    save_meta(session(tmp_path / "b", name="012"), condition={"condition_code": "C5"})
+    code, rows, _, _ = run(tmp_path, tmp_path / "a", tmp_path / "b")
+    assert (code, sorted(r["condition"] for r in rows)) == (1, ["C3", "C5"])
+    assert {r["status"] for r in rows} == {"not_scored"}
+
+
+def test_two_records_of_one_name_never_merge(tmp_path):
+    name = "VA_Testname_sess1_20261118_100305"
+    for d, participant in (("a", "s01"), ("b", "s02")):
+        save_meta(session(tmp_path / d, name=name), subject={"subject_code": participant})
+    code, rows, _, _ = run(tmp_path, tmp_path / "a", tmp_path / "b")
+    assert (code, [(r["participant_code"], r["check"]) for r in rows]) == (1, [
+        (c, va_table.NAMES_DIFFER) for c in ("s01", "s02")])
+
+
+def test_a_loose_copy_saved_again_by_excel_is_the_same_test(tmp_path):
+    session(tmp_path / "data")
+    excel_copy(tmp_path / "data" / "s01 check.csv", table(EXAMPLE))
+    excel_copy(tmp_path / "data" / "s01 check 2.csv", table(EXAMPLE), "utf-8-sig")
+    code, rows, local, _ = run(tmp_path, tmp_path / "data")
+    assert (code, [r["session_id"] for r in rows]) == (0, [FOLDER])
+    assert sorted(r["note"] for r in local) == ["copy of row 2", "copy of row 2", "floor"]
+
+
+@pytest.mark.parametrize("seconds, n_rows", [(0.9, 1), (1.5, 2), (3600, 2)])
+def test_equal_trials_at_another_time_are_another_test(tmp_path, seconds, n_rows):
+    write_table(tmp_path / "data" / "one.csv", table(MEASURED))
+    write_table(tmp_path / "data" / "two.csv", table(MEASURED, start=START + seconds))
+    code, rows, _, _ = run(tmp_path, tmp_path / "data")
+    assert (code, len(rows)) == (0, n_rows)
+
+
+def test_without_a_start_time_both_rows_stay_with_a_note(tmp_path):
+    session(tmp_path / "data")
+    excel_copy(tmp_path / "data" / "check.csv", table(EXAMPLE), start="1.8E+09")
+    excel_copy(tmp_path / "data" / "other.csv", table(MEASURED), start="1.8E+09")
+    code, rows, local, _ = run(tmp_path, tmp_path / "data")
+    assert (code, [r["status"] for r in rows]) == (0, ["floor", "floor", "measured"])
+    assert [r["note"] for r in local] == ["floor; possible copy of row 2", "measured", "floor; possible copy of row 3"]
+
+
+def test_another_participant_is_no_possible_copy(tmp_path):
+    session(tmp_path / "data")
+    save_meta(excel_copy(tmp_path / "data" / "012" / "trial_events.csv", table(EXAMPLE), start="1.8E+09"),
+              subject={"subject_code": "s02"})
+    code, rows, local, _ = run(tmp_path, tmp_path / "data")
+    assert (code, len(rows), [r["note"] for r in local]) == (0, 2, ["floor", "floor"])
 
 
 def test_two_tests_without_trials_are_two_tests(tmp_path):
@@ -370,4 +613,9 @@ def test_the_readme_explains_every_column_and_status(tmp_path):
     readme = run(tmp_path, tmp_path / "data")[3]
     for name, meaning in {**va_table.COLUMN_MEANINGS, **va_table.STATUS_MEANINGS}.items():
         assert f"{name}：{meaning}" in readme
+    for check in ("ok", va_table.WORKBOOK, va_table.NOT_OPENED, va_table.NO_FILE, va_table.NOT_TRIALS,
+                  va_table.NO_TRIALS, va_table.TRIAL_MISSING, va_table.NAMES_DIFFER, va_table.SAVED_DIFFERS,
+                  va_table.VALUES_DIFFER, tool.TRIALS_DIFFER, tool.SAME_TRIALS, "row … unreadable …",
+                  "row … staircase …", "row … a catch trial is above …", "unexpected error: …"):
+        assert f"{check}：" in readme
     assert b"\r\n" in next((tmp_path / "out").glob("*_README.txt")).read_bytes()

@@ -4,9 +4,10 @@
 
     python tools/va_results_table.py <folder|file>... --out <folder>
 
-One row per distinct VA test, scored with the code of this checkout from trial_events.csv, or taken
-from the va_result.json the app saved beside it. A test whose files cannot be trusted is listed as
-not_scored with the reason. The inputs are only read, videos are never opened. Written to <out>:
+One row per distinct VA test, scored with the code of this checkout from trial_events.csv by the rule
+the test ran with; a va_result.json beside it must say the same. A test whose files are missing or
+cannot be trusted is listed as not_scored with the reason. The inputs are only read, videos are never
+opened. Written to <out>:
 
     VA_results_<date>_<time>.csv               the table, for the hospital team
     VA_results_<date>_<time>_README.txt        what its columns mean, in Traditional Chinese
@@ -35,9 +36,10 @@ VF_NAME = re.compile(r"(?:[(（]\d+[)）]\s*)?VF_")
 
 # Reasons besides those of va_table, and files that are no trial file of a VA test.
 TRIALS_DIFFER = "another file of this test has different trials"
-SAME_FILE = "another test has exactly the same file"
-NO_FILE = "VA folder without trial_events.csv"
+SAME_TRIALS = "another test has exactly the same trials"
 OTHER_WORKBOOK = "other Excel workbook, not read"
+# The files of one session contradict each other: a copy of its trials does not settle that.
+CONTRADICTIONS = (va_table.NAMES_DIFFER, va_table.SAVED_DIFFERS, va_table.VALUES_DIFFER)
 
 CHECK_MEANINGS = {
     "ok": "這份紀錄沒有問題。",
@@ -54,7 +56,8 @@ CHECK_MEANINGS = {
     va_table.SAVED_DIFFERS: "當時存下的結果，和每一題的紀錄對不起來。",
     va_table.VALUES_DIFFER: "當時存下的結果，數值和用每一題的紀錄算出來的不一樣。",
     TRIALS_DIFFER: "同一次測驗有兩份內容不同的檔案，無法確定哪一份正確。",
-    SAME_FILE: "兩次不同的測驗有完全相同的檔案，無法確定是哪一次的。",
+    SAME_TRIALS: "兩次不同的測驗有完全相同的題目紀錄，無法確定是哪一次的。",
+    "unexpected error: …": "讀這份紀錄時程式發生錯誤，請把這一列告訴我們。",
 }
 
 
@@ -66,6 +69,8 @@ class Test:
     sha256: str | None
     name: tuple | None      # User Name, run, date, time of the folder; None without a VA test name
     trials: list | None
+    problem: str | None     # why there are no trials
+    start: float | None     # of trial 1, seconds since 1970; None when the file no longer has it
     row: dict | None        # None: not a VA test
     copy_of: "Test | None" = None
 
@@ -88,7 +93,9 @@ def _raise(error):
 
 def find_files(inputs):
     """(the trial files, [(path, why)] of what looks like it could hold a VA test but was left out).
-    A folder with a trial_events.csv is a session: nothing else in it is looked at."""
+    A folder with the name of a test or a session_meta.json is a session: its trial_events.csv is
+    listed also when it is missing, and nothing else in it is looked at when it is there. Any other
+    folder can hold loose files and sessions side by side."""
     files, left_out = {}, {}
     for given in inputs:
         if given.is_file():
@@ -97,35 +104,55 @@ def find_files(inputs):
         for root, folders, names in os.walk(given, onerror=_raise):
             folders.sort()
             paths = [Path(root, name) for name in sorted(names)]
-            found = [p for p in paths if p.name.lower() == va_table.TRIALS_FILE]
-            if found:
-                folders.clear()
-            else:
-                found = [p for p in paths if _is_trial_file(p)]
-                if not found and va_table.SESSION_NAME.fullmatch(Path(root).name):
-                    left_out[Path(root).resolve()] = (Path(root), NO_FILE)
+            name = Path(root).name
+            session = va_table.SESSION_NAME.fullmatch(name) or VF_NAME.match(name) or sb.META_FILE in names
+            found = [p for p in paths if session and p.name.lower() == va_table.TRIALS_FILE]
+            if not found:
                 for p in paths:
-                    if p not in found and p.suffix.lower() in (".xlsx", ".xls") and not p.name.startswith("~$"):
-                        left_out[p.resolve()] = (p, OTHER_WORKBOOK)
+                    try:
+                        if _is_trial_file(p):
+                            found.append(p)
+                        elif p.suffix.lower() in (".xlsx", ".xls") and not p.name.startswith("~$"):
+                            left_out[p.resolve()] = (p, OTHER_WORKBOOK)
+                    except Exception:           # one file that cannot be read never ends the search
+                        left_out[p.resolve()] = (p, va_table.NOT_OPENED)
+            if session and found:
+                folders.clear()
+            elif session:
+                found = [Path(root, va_table.TRIALS_FILE)]
             for p in found:
                 files.setdefault(p.resolve(), p)
     return list(files.values()), list(left_out.values())
 
 
 # ---------- one file ----------
-def read_test(path, number):
+def _read_test(path, number):
     meta = va_table.beside(path, sb.META_FILE)
     trials, problem = va_table.read_trials(path)
     if (problem == va_table.NOT_VA or meta.get("session_kind") not in (None, "va")
             or VF_NAME.match(path.parent.name)):
-        return Test(number, path, None, None, None, None)
+        return Test(number, path, None, None, None, problem, None, None)
 
     match, row = va_table.score(path, trials, problem, meta, number)
     try:
         sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError:
         sha256 = None
-    return Test(number, path, sha256, match and match.group("user", "run", "date", "time"), trials, row)
+    return Test(number, path, sha256, match and match.group("user", "run", "date", "time"), trials, problem,
+                va_table.first_start(path), row)
+
+
+def read_test(path, number):
+    """The Test of a trial file. Whatever goes wrong with one file, the others go on."""
+    try:
+        return _read_test(path, number)
+    except Exception as e:
+        print(f"ERROR: {path}: {e!r}", file=sys.stderr)
+        problem = f"unexpected error: {type(e).__name__}"       # the message can hold a folder name
+        ident = va_table.identity(path.parent.name)
+        ident["session_id"] = ident["session_id"] or f"file_{number}"
+        return Test(number, path, None, None, None, problem, None,
+                    va_table.not_scored(ident, problem, va_table.TRIALS_FILE))
 
 
 # ---------- the same test twice ----------
@@ -135,36 +162,61 @@ def _refuse(test, check):
                                        va_table.TRIALS_FILE)
 
 
-def _is_copy(a, b):
-    """The same bytes, or the same test name (the hospital's number aside) with equal trials."""
+def _same_trials(a, b):
+    return bool(a.trials and b.trials) and va_table.same_trials(a.trials, b.trials)
+
+
+def _other_person(a, b):
+    return va_table.differ([a.row, b.row], ("participant_code", "condition"))
+
+
+def _compare(a, b):
+    """(whether b is a copy of a, why neither of them can be scored or None).
+
+    They are the same test when they have the same name (the hospital's number aside) or are the same
+    recording: the same bytes, or the same trials with trial 1 at the same time (Excel keeps whole
+    seconds). A copy then has the same trials, or no trial file at all."""
+    named = bool(a.name and b.name)
+    same_name = named and a.name == b.name
     same_file = a.sha256 is not None and a.sha256 == b.sha256
-    if a.name and a.name == b.name:
-        return same_file or (None not in (a.trials, b.trials) and va_table.same_trials(a.trials, b.trials))
-    return same_file and (bool(a.trials) or not (a.name and b.name))    # two empty files prove nothing
+    same_start = None not in (a.start, b.start) and abs(a.start - b.start) <= 1
+    same_recording = _same_trials(a, b) and same_start or same_file and (
+        bool(a.trials) or not named)                    # equal files without trials: two tests can have them
+    if not (same_name or same_recording):
+        return False, None
+    if _other_person(a, b) or named and a.name[1:] != b.name[1:]:
+        return False, va_table.NAMES_DIFFER if same_name else SAME_TRIALS
+    why = next((t.row["check"] for t in (a, b) if t.row["check"] in CONTRADICTIONS), None)
+    if same_file or _same_trials(a, b) or va_table.NO_FILE in (a.problem, b.problem):
+        return True, why
+    return False, why or (TRIALS_DIFFER if None not in (a.trials, b.trials) else None)
 
 
 def one_per_test(tests):
     """The tests that get a row, in time order. A copy points at the test it repeats; what cannot
     be told apart is refused."""
     kept = []
-    # Of two copies the one that says more stays: a code, the gaze quality, the hospital's number.
-    for test in sorted(tests, key=lambda t: (-sum(map(bool, t.row.values())), -len(t.row["session_id"]), t.number)):
-        twin = next((k for k in kept if _is_copy(k, test)), None)
-        if twin and test.name and twin.name and va_table.differ(
-                [twin.row, test.row], ("participant_code", "condition", "run", "test_date", "test_time")):
-            _refuse(twin, SAME_FILE)
-            _refuse(test, SAME_FILE)
-            twin = None
-        if twin:
-            test.copy_of = twin
-        else:
+    # Of two copies the one that says more stays: a name, a code, the gaze quality, the hospital's number.
+    for test in sorted(tests, key=lambda t: (t.problem == va_table.NO_FILE, not t.name,
+                                             -sum(map(bool, t.row.values())), -len(t.row["session_id"]), t.number)):
+        for other in kept:
+            copy, why = _compare(other, test)
+            if why:
+                _refuse(other, why)
+                _refuse(test, why)
+            if copy and not test.copy_of:
+                test.copy_of = other
+        if not test.copy_of:
             kept.append(test)
-    readable = Counter(t.name for t in kept if t.name and t.trials is not None)
-    for test in kept:
-        if test.trials is not None and readable[test.name] > 1:
-            _refuse(test, TRIALS_DIFFER)
     return sorted(kept, key=lambda t: (not t.row["test_date"], t.row["test_date"], t.row["test_time"],
                                        t.row["session_id"], t.number))
+
+
+def _possible_copies(test, kept):
+    """The rows with the same trials when nothing says whether it is the same test: one of the two has
+    no name and one no readable start time."""
+    return [k for k in kept if k is not test and not (k.name and test.name) and None in (k.start, test.start)
+            and _same_trials(k, test) and not _other_person(k, test)]
 
 
 # ---------- output ----------
@@ -178,7 +230,7 @@ def readme(table_name):
         "1. 表中的結果都是暫定的，不可用於臨床判斷。",
         "2. 數值是用測驗當時記錄的「通過／沒通過」計算的，沒有重新判斷每一題當時的判定對不對。",
         "3. 同一次測驗如果有好幾份相同的檔案，只會列一次。",
-        "4. 紀錄不完整或無法確認的測驗也會列出來，但沒有數值，原因寫在 check 欄。", "",
+        "4. 沒有紀錄檔，或紀錄不完整、無法確認的測驗也會列出來，但沒有數值，原因寫在 check 欄。", "",
         "【每一欄的意思】", *block(va_table.COLUMN_MEANINGS), "",
         "【status 欄：測驗結果屬於哪一種情況】", *block(va_table.STATUS_MEANINGS), "",
         "【check 欄：紀錄有沒有問題，不能計分的原因】", *block(CHECK_MEANINGS), ""])
@@ -196,10 +248,13 @@ def write_outputs(out, tests, kept, left_out):
     for t in tests:
         if t.row is None:
             note = va_table.NOT_VA
-        elif t.copy_of:
-            note = f"copy of row {excel_row[t.copy_of.number]}"
         else:
-            note = t.row["status"] + (f": {t.row['check']}" if t.row["check"] != "ok" else "")
+            note = f"copy of row {excel_row[t.copy_of.number]}" if t.copy_of else t.row["status"]
+            if t.row["check"] != "ok":
+                note += f": {t.row['check']}"
+            maybe = [] if t.copy_of else _possible_copies(t, kept)
+            if maybe:
+                note += "; possible copy of row " + ", ".join(str(excel_row[k.number]) for k in maybe)
         lines.append({"file": t.number, "table_row": excel_row.get(t.number, ""), "note": note,
                       "session_id": t.row["session_id"] if t.row else "", "path": t.path})
     lines += [{"note": why, "path": path} for path, why in left_out]
@@ -224,9 +279,12 @@ def main(argv=None):
         for p in inputs:
             if not p.exists():
                 raise ValueError(f"no such file or folder: {p}")
+            if p.is_file() and p.suffix.lower() in VIDEOS:
+                raise ValueError(f"a video is not a trial file: {p}")
         if any(f in folders or (f / va_table.TRIALS_FILE).exists() or (f / sb.META_FILE).exists()
-               for f in (out, *out.parents)):
-            raise ValueError("--out must be outside the input folders and outside any session folder")
+               for f in (out, *out.parents)) or out in {p.resolve().parent for p in inputs if p.is_file()}:
+            raise ValueError("--out must be outside the input folders, any session folder and the folder of an "
+                             "input file")
         files, left_out = find_files(inputs)
         if not files:
             raise ValueError("no trial file found in the inputs")
@@ -243,7 +301,9 @@ def main(argv=None):
         return 2
 
     status = Counter(t.row["status"] for t in kept)
-    print(f"{len(tests)} trial files: {len(kept)} rows, {sum(t.copy_of is not None for t in tests)} copies, "
+    missing = sum(t.problem == va_table.NO_FILE for t in tests)
+    print(f"{len(tests) - missing} trial files" + (f" and {missing} session folders without one" if missing else "")
+          + f": {len(kept)} rows, {sum(t.copy_of is not None for t in tests)} copies, "
           f"{sum(t.row is None for t in tests)} not a VA test")
     print("  " + ", ".join(f"{status[name]} {name}" for name in va_table.STATUS_MEANINGS))
     print(f"  {sum(not t.row['participant_code'] for t in kept)} rows without a participant code")
