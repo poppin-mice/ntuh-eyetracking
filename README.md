@@ -119,6 +119,7 @@ doc/                  end-user docs + release notes; session_bundle.md = what ea
 tests/                hardware-free pytest suite (see Tests)
 tools/                check_session_bundle.py: checks the session folders under a path;
                       rescore_session.py: scores a session again from its own files;
+                      va_results_table.py: one Excel table of the results of many VA tests;
                       check_accuracy_replay.py: recomputes an accuracy test from its samples (R1-R3);
                       recover_unfinished_videos.py: playable copies of the videos of a killed session
 release/              built release zips (git-ignored)
