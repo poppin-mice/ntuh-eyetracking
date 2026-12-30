@@ -285,6 +285,10 @@ VA_center_opt
              calibration with fewer points than planned ends with a warning.
            - Settings are saved atomically (a power cut left a half file and every default).
            - Sol profile selection ignores the letter case of the subject code.
+    1.20.0 Every VA test writes its row of the VA result table to va_result.csv in its session
+           folder and adds it to VA_output/VA_results_all_tests.csv, for Excel. When that table
+           cannot be written (open in Excel) the result screen says so and the next test adds
+           the row (REQ-0077).
 calibration
     1.0.0  Baseline: versioning introduced.
     1.0.1  Multi-screen selection, screen-width (cm) input, image size shown in
@@ -396,7 +400,7 @@ replayer
 """
 
 APP_VERSIONS = {
-    "VA_center_opt": "1.19.2",
+    "VA_center_opt": "1.20.0",
     "calibration": "1.5.1",
     "replayer": "1.3.1",
 }

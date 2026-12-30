@@ -342,6 +342,7 @@ Each session creates a timestamped folder:
 
 ```
 VA_output/
+  VA_results_all_tests.csv                    - One row per VA test, for Excel (since 1.20.0)
   VA_{User Name}_sess{run}_{date}_{time}/     - run = Run (第幾次); always sess1 before 1.13.0
     webcam_gaze_data.csv        - Webcam gaze coordinates per frame
     sol_gaze_data.csv           - Sol gaze coordinates per frame
@@ -357,6 +358,7 @@ VA_output/
     trial_events.csv            - Per-trial start/end, CPD, side, result, trial_type (normal/catch)
     trial_quality.csv           - Per-trial quality of the gaze the pass rule saw (since 1.10.0)
     va_result.json              - The result: threshold by every rule, reversals, stop reason (since 1.8.0)
+    va_result.csv               - The test's row of the VA result table, for Excel (since 1.20.0)
     session_meta.json           - Program version, settings, identity, start/end, status (since 1.7.0)
     events.csv                  - Operator and program events (since 1.7.0)
     console.log                 - What the program printed during the session (since 1.7.0)
@@ -366,7 +368,7 @@ VA_output/
     review_labels.json          - Created later by replayer (review labels)
 ```
 
-A VF session folder holds `vf_result.json` instead of `va_result.json`.
+A VF session folder holds `vf_result.json` instead of `va_result.json` and no `va_result.csv`.
 
 > **Session record (since 1.7.0).** `session_meta.json`, `events.csv` and `console.log` are written
 > into every VA, VF and accuracy-test folder; [session_bundle.md](session_bundle.md) describes them.
@@ -458,6 +460,77 @@ Special cases, the same for every rule:
 | `conversions` | The threshold under both conventions: `cpd_div_30`, `cpd_div_20_legacy` |
 | `legacy` | `next_level_cpd` and `va_score`: what versions before 1.8.0 displayed, for comparison with scores already written down |
 | `staircase` | `start`, `step`, `minv`, `maxv` in cpd |
+
+### VA result table
+
+One table with one row per VA test, to open in Excel (UTF-8 with BOM, comma, ASCII content).
+
+**Written by the test (since 1.20.0).** Every VA test, also one stopped with Q, but not practice mode, writes:
+
+| File | Content |
+|------|---------|
+| `va_result.csv`, in the session folder | The header and the row of this test |
+| `VA_output/VA_results_all_tests.csv` | The rows of all tests. At the end of each test, once the recording is saved, its row is added at the bottom, with the `va_result.csv` of every other session folder whose test is not in the table |
+
+- The table is only appended to: notes and extra columns on the right stay. Do not delete or move the columns of the program, and do not delete a row (it is added again while its folder is in `VA_output/`; mark it instead).
+- While Excel has the table open it cannot be written: the result screen says `Result table not updated - close VA_results_all_tests.csv`, and the next test adds the missing rows. A test stopped with Q has no result screen; the console and `events.csv` (`va_table_not_updated`) record it.
+- A table whose first columns are not the ones of this version (moved, or saved in another format), or that is damaged (a cell with an unfinished quotation mark, or a last row that was only half written), is left as it is: the result screen says `Result table not updated - see the console`. Rename it and the next test makes a new one from the session folders. The same line is shown when the row could be saved neither in the session folder nor in the table, and when the test's own `trial_events.csv` could not be opened: then no row is written, and only the tool below adds that test later.
+- A session folder is known by its name, with or without the hospital's number in front. A `va_result.csv` that belongs to another folder (another `session_id` or participant code), or in a folder that is not named after a VA test, is skipped with a line in the console.
+- The row is the one the tool below gives for the same folder, with `source` = `test`. So a test in which a trial raised an exception is `not_scored` (its `va_result.json` has a trial that `trial_events.csv` has not).
+- Tests run before 1.20.0 are not added by the program. Use the tool for them.
+
+**From recorded tests.** The tool makes the table from the session folders of any version, or from loose trial files, also ones that were saved again by Excel:
+
+```
+python tools/va_results_table.py <folder|file>... --out <folder>
+```
+
+A folder is searched for session folders (named after a test, or holding a `session_meta.json`) and loose trial files, which can lie side by side; every subfolder is searched, also one of a session. Of a session folder only its `trial_events.csv` counts, not another trial file beside it. A session folder without its `trial_events.csv` (tests of January 2026, before that file existed) gives a `not_scored` row. The inputs are only read and videos are never opened; `--out` must be outside the inputs and not the folder of a file named on the command line. Each run writes three files:
+
+| File | Content |
+|------|---------|
+| `VA_results_<date>_<time>.csv` | The table |
+| `VA_results_<date>_<time>_README.txt` | What the columns and values mean, in Traditional Chinese, to send with the table |
+| `VA_results_<date>_<time>_LOCAL_paths.csv` | Which file gave which row (`table_row` as Excel numbers it), the copies, and what was left out. **It holds folder names, which can be personal names: never send it** |
+
+| Column | Meaning | Example |
+|--------|---------|---------|
+| `test_date`, `test_time` | Start of the test, clock of the test PC. A date Excel shows as `#######` only needs a wider column | 2026-11-18, 10:03:05 |
+| `participant_code` | The code only; empty when the name typed was not a code | s01 |
+| `condition`, `run` | C1-C5 if recorded; the `sess` number. Programs before 1.13.0 always wrote 1, so a repeated test of that time also shows 1 | C3, 1 |
+| `judged_by` | `Sol` or `Webcam`: whose gaze decided PASS / FAIL (`eval_source`). `mixed` when both occur, empty when a trial does not say | Sol |
+| `sol_valid_pct` | Valid share of the Sol gaze samples during the trials, in % (`sol_quality_metrics.json` → `trial_validity.sol_combined.validity_pct`). Empty when judged by Webcam or not recorded | 87.3 |
+| `status` | See below | floor |
+| `old_screen_cpd` | "Final Spatial Freq" as shown before 1.8.0: the level that would have come next, possibly never passed | 2 |
+| `old_screen_va` | "Estimated VA Score" of that old screen (cpd / 20 table, not validated) | 0.1 |
+| `highest_passed_cpd` | Highest level with a PASS | 6 |
+| `last4_reversal_mean_cpd` | Mean of the last 4 reversal levels; empty with fewer than 4. A reversal is a normal trial whose outcome differs from that of the previous normal trial | (empty: reversals 8, 6, 8) |
+| `result_screen` | First line the result screen of 1.8.0 and later shows for this run, with the threshold rule the test ran with (the default for a test from before 1.8.0) | Not measurable (<= 2 cpd floor) |
+| `stop_reason` | `four_reversals`; `max_streak`: 18 cpd was passed, and the next level, 20 cpd, is the limit of the test and is never shown; `four_consecutive_fails`; or empty | four_consecutive_fails |
+| `n_trials`, `n_catch_trials` | Normal trials; catch trials (never scored) | 9, 3 |
+| `catch_passed` | Catch trials with a PASS: the grating was invisible, so each one is a pass without seeing. Empty without catch trials | 0 |
+| `trials` | Every trial in order, level and P / F; `cP` / `cF` is a catch trial | 2P 4P cF cF cF 6P 8F 6P 8F 6F 4F 2F |
+| `source` | `test` (written by the test itself), `va_result.json` (saved by the app, and equal to what the trials give) or `trial_events.csv` (computed again from the trials) | trial_events.csv |
+| `scored_by_version` | VA_center_opt version of the scoring code | 1.19.2 |
+| `check` | `ok`, or why the row has no values | ok |
+| `notice` | `PROVISIONAL - not for clinical use`, in every row | |
+| `session_id` | The folder name. A User Name that is not a code becomes `[not-a-code]`; `file_<n>` when no test name was found (`file` *n* in the LOCAL file) | VA_s01_c3_sess1_20261118_100305 |
+
+| `status` | When | Values |
+|----------|------|--------|
+| `measured` | The staircase finished | All that exist |
+| `ceiling` | 18 cpd was passed, the last level the test shows (`max_streak`) | Lower bounds |
+| `floor` | 4 FAILs in a row ending at 2 cpd | Side by side with "Not measurable"; which one counts is not decided |
+| `stopped_early` | Stopped with Q | None; `trials` is kept |
+| `not_scored` | The trial file is missing or cannot be trusted | None; `check` says why |
+
+**Names.** The hospital's own number in front of a folder name (`(012)VA_s01_...`) is kept in `session_id`. `_sol` or `_webcam` in the name is not part of the code. The code and the condition come from `session_meta.json` when it has them, else from the folder name, else from the file name; when these disagree the test is `not_scored`.
+
+**What makes a file `not_scored`:** it is missing; it is an Excel workbook; it is no `trial_events` file; it has no trials; a cell cannot be read; a trial number is missing or repeated; the levels are not exactly the ones the staircase shows after these outcomes; or a catch trial is not above 20 cpd. The levels find a trial that raised an exception (it moved the staircase but left no row) and a catch trial without its label. A `va_result.json` beside the trials must hold the same trials and the same values as the trials give; when it does not, neither is believed.
+
+**The same test twice** gives one row: the same folder name (with or without the hospital's number) with the same trials, or, whatever the names, the same bytes or the same trials that all started at the same time (each within 1 s, because Excel keeps whole seconds). The copy that says how the test was scored is the one shown: first one with a `va_result.json`, then one with the rule in its `session_meta.json`, then the one that fills more columns. When Excel has destroyed a start time of either file and one has no test name, both rows stay, the LOCAL file says `possible copy of row ...` and the console how many rows that are. The same name with different trials, or the same trials under two different tests, participants or conditions, leaves both `not_scored`; so does a copy of a session whose own files contradict each other. VF and accuracy tests give no row.
+
+The table uses the recorded PASS / FAIL. It cannot judge the pass rule of the version that recorded the test (it changed in 1.10.0).
 
 ## Practice Mode
 

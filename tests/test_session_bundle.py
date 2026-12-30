@@ -507,3 +507,13 @@ def test_a_result_file_is_written_into_the_folder_and_listed(folder):
     assert json.loads((folder / "va_result.json").read_text(encoding="utf-8")) == {"n_trials": 9}
     assert "va_result.json" in _meta(folder)["bundle"]["files"]
     sb.NULL.write_json("va_result.json", {})                                # practice mode: nothing
+
+
+def test_write_csv_opens_in_excel_and_never_raises(folder, capsys):
+    bundle = sb.start(folder, "va", cfg=CFG)
+    assert bundle.write_csv("va_result.csv", ("a", "b"), [["1", "x y"]]) is True
+    assert (folder / "va_result.csv").read_bytes() == b"\xef\xbb\xbfa,b\r\n1,x y\r\n"
+    (folder / "taken.csv").mkdir()
+    assert bundle.write_csv("taken.csv", ("a",), []) is False
+    assert "taken.csv" in capsys.readouterr().out
+    assert sb.NULL.write_csv("va_result.csv", ("a",), []) is False

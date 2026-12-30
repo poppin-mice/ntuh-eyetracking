@@ -58,6 +58,17 @@ screen the subject screen shows **Saving videos... Please wait** and both window
 (no `*_offset.json`); the three `.mp4` files open in the Windows video player and last about as long
 as the test.
 
+Then, on a Chinese (zh-TW) Windows PC with Excel (*1.20.0*, REQ-0077):
+
+1. Double-click `va_result.csv` of that test and `VA_output/VA_results_all_tests.csv`.
+2. Keep the table open in Excel and run one more short test (finishing it, not Q). Close Excel.
+3. Run one more short test and open the table again.
+
+Pass when: both files open with split columns and readable text (`test_date` shown as `#######` is not a
+fault: the column is too narrow, widen it and the date is there); at the end of the test of step 2 the
+result screen says **Result table not updated - close VA_results_all_tests.csv**, and the test and its
+videos are complete; after step 3 the table holds the rows of all the tests, each once.
+
 ### 3. 5-point 2D Sol calibration + C3 accuracy test (auto-advance)
 
 1. *General* tab: Condition **C3** (Subject Code still `t01`). *Sol Calib* tab: Calibration Points

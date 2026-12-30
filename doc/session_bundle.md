@@ -38,6 +38,7 @@ folder; it was removed in 1.15.0 (tracker REQ-0034). Which flow writes which fil
 | `*_crash_log.txt` | only after an exception | Copies of the crash logs the app writes to the program folder (before 1.13.0: its working folder) |
 | `va_result.json`, `vf_result.json` | VA (*1.8.0*) / VF (*1.9.0*) | The final result, as the result screen shows it |
 | `calib_profile_snapshot.json` | *1.9.0* | Byte copy of the Sol offset profile the test applied (only if one was loaded), or of the profile a calibration run saved |
+| `va_result.csv` | VA (*1.20.0*) | The test's row of the [VA result table](VA_center_opt.md#va-result-table). A copy of what `va_result.json` and `trial_events.csv` hold, made to be opened in Excel, which may save it again: it is not in `bundle.files`, and a session where it changed or is missing still passes the check. The table of all tests, `VA_output/VA_results_all_tests.csv`, is outside the session folders |
 | `calib_profiles/<role>__<file>` | *1.9.0* | Byte copies of the other calibration profiles the test loaded |
 | `calib_points.csv` | calibration run, *1.9.0* | One row per calibration point: sample statistics and leave-one-out errors |
 | `webcam_calib_samples.csv`, `webcam_calib_points.csv`, `webcam_calib_features.npz`, `gazefollower.log` | webcam calibration run | See [Webcam calibration runs](#webcam-calibration-runs) |
@@ -89,7 +90,7 @@ A `crashed` session also needs `crash_log.txt`. A folder with `bundle.version` 2
 | `protocol_params` | VA: `pass_dur_s`, `stim_dur_s`, `catch_enabled`, `catch_trials`, `quality_gate_enabled`, `quality_gate_threshold_pct`, `radius_px`. VF: the quality gate and every `vf_*` setting. Accuracy test: `n_targets_planned`, `samples_per_point_render_frames`, ring layout. Calibration run: `offset_mode`, `n_points_planned`, `samples_per_point_render_frames`, `target_display_size_px` |
 | `target` | *1.19.0*, accuracy test and Sol 2D calibration run: the target shown. `kind` (`ring` / `image` / `gif`), `file` (file name), `sha256` (of the file), `size_deg`, `size_px` (longest edge; the ring: 52), `n_frames`, `center_dot`, and for a picture that could not be used `fallback` (`target_image_missing` / `target_image_unreadable`) and `requested_file`. `file`, `sha256`, `size_deg` are `null` for the ring |
 | `config` | The full settings the test ran with |
-| `bundle` | `version` (1; 2 for a kind that writes the [v2 files](#bundle-v2-replayable)) and `files`: every file in the folder with its `sha256` and `bytes`, except `session_meta.json` itself |
+| `bundle` | `version` (1; 2 for a kind that writes the [v2 files](#bundle-v2-replayable)) and `files`: every file in the folder with its `sha256` and `bytes`, except `session_meta.json` itself and `va_result.csv` |
 | `streams` | Bundle v2: per sample file `rows` written, `failed` (rows that could not be written) and, for `sol_gaze_data.csv`, `sdk_samples_received` |
 
 A name that cannot be parsed (for example `anonymous`) gives `null` codes; `user_name_legacy` still
@@ -325,6 +326,7 @@ detail_json`. `pc_timestamp_ms` is the PC clock in milliseconds since 1970, the 
 | `profile_loaded`, `profile_missing` | *1.9.0*. A calibration profile was looked for, by a test or by the gaze preview | `role`, `applied`, `looked_for_path`, `exists`, `present`. From the preview only `role`, `where`, `looked_for_path` |
 | `profile_selected` | *1.11.0*. The *Sol offset for VA/VF* setting: picked or set OFF in the settings (`where: settings`), the answer at Start when the picked profile was made under another User Name (`where: start_confirm`), and what a VA / VF test started with (`where: test_start`) | `where`, `path` (`null` = OFF); settings: `username`, `calibration_timestamp`, `n_points`, `not_today_confirmed` (*1.16.0* also `calib_session_id`, `subject_code`, `condition_code`, `legacy_profile`); start confirm: `username` (the profile's subject code since 1.16.0), `other_user_confirmed`; test start: `applied`, `gaze_method` |
 | `sol_builtin_calib_confirmed` | *1.9.0*. The Sol built-in calibration checkbox was ticked or unticked | `confirmed`, `performed_at`, `chronus_participant` |
+| `va_table_not_updated` | *1.20.0*. VA test: `va_result.csv` could not be written, or the row did not reach `VA_results_all_tests.csv` | `reason` |
 | `gate_override` | SPACE started a VA trial before the signal was stable | `trial`, `waited_s`, `threshold_pct`, `sol_valid_pct`, `webcam_valid_pct` |
 | `abort` | Q, ESC or the window was closed | `key`, `where`, `trial` or `target_idx` |
 | `exception` | An exception was caught | `where`, `error` |
@@ -449,6 +451,9 @@ python tools/rescore_session.py <session folder> [--out <folder>]
   session (it has an `exception` event with `where: trial`) can rescore differently.
 - Mapping the gaze samples again, with another homography or offset, needs the full-rate samples of
   bundle v2.
+- For one table of many VA tests, also from before the bundle, use `python tools/va_results_table.py`
+  ([VA result table](VA_center_opt.md#va-result-table); the VA test writes it itself since 1.20.0). It
+  refuses a session with such an exception.
 
 ## Compatibility
 
