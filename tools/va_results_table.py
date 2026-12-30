@@ -27,16 +27,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ntuh.recording import session_bundle as sb  # noqa: E402
-from ntuh.vavf import va_scoring, va_table  # noqa: E402
-from ntuh.version import get_version  # noqa: E402
+from ntuh.vavf import va_table  # noqa: E402
 
 LOCAL_COLUMNS = ("file", "table_row", "note", "session_id", "path")     # table_row: as Excel numbers it
 VIDEOS = (".mp4", ".avi", ".mov", ".mkv", ".h264")
 VF_NAME = re.compile(r"(?:[(（]\d+[)）]\s*)?VF_")
 
 # Reasons besides those of va_table, and files that are no trial file of a VA test.
-NAMES_DIFFER = "the names of this test give different participants or conditions"
-SAVED_DIFFERS = "va_result.json and trial_events.csv have different trials"
 TRIALS_DIFFER = "another file of this test has different trials"
 SAME_FILE = "another test has exactly the same file"
 NO_FILE = "VA folder without trial_events.csv"
@@ -51,8 +48,8 @@ CHECK_MEANINGS = {
     va_table.TRIAL_MISSING: "少了某一題，或某一題重複。",
     "row … unreadable …": "第幾題的哪一欄看不懂（例如等級不是數字）。",
     "row … staircase …": "第幾題的等級和測驗的出題規則不合，可能少了一題，或紀錄被改過。",
-    NAMES_DIFFER: "資料夾名稱和裡面的紀錄，寫的個案代碼或測驗條件不一樣。",
-    SAVED_DIFFERS: "當時存下的結果，和每一題的紀錄對不起來。",
+    va_table.NAMES_DIFFER: "資料夾名稱和裡面的紀錄，寫的個案代碼或測驗條件不一樣。",
+    va_table.SAVED_DIFFERS: "當時存下的結果，和每一題的紀錄對不起來。",
     TRIALS_DIFFER: "同一次測驗有兩份內容不同的檔案，無法確定哪一份正確。",
     SAME_FILE: "兩次不同的測驗有完全相同的檔案，無法確定是哪一次的。",
 }
@@ -113,30 +110,6 @@ def find_files(inputs):
 
 
 # ---------- one file ----------
-def _differ(idents, columns):
-    """Whether two of them name something else; an empty cell names nothing."""
-    return any(len({i[c].lower() for i in idents} - {""}) > 1 for c in columns)
-
-
-def _score(path, trials, problem, ident):
-    """The row of a VA trial file."""
-    source, facts = va_table.TRIALS_FILE, va_table.facts(path)
-    saved = va_table.beside(path, va_scoring.RESULT_FILE)
-    if trials is not None and saved.get("schema") == "ntuh.va_result":
-        try:
-            row = va_table.row(saved, ident, va_scoring.RESULT_FILE, facts)
-            same = va_table.same_trials(trials, [(t["cpd"], t["result"] == "PASS", t["trial_type"])
-                                                 for t in saved["trials"]])
-            return row if same else va_table.not_scored(ident, SAVED_DIFFERS, source)
-        except (AttributeError, KeyError, TypeError, ValueError):
-            pass                    # a damaged va_result.json: score the trials themselves
-    problem = problem or va_table.path_problem(trials)
-    if problem:
-        return va_table.not_scored(ident, problem, source)
-    result = va_scoring.build_result(trials, app_version=get_version("VA_center_opt"))
-    return va_table.row(result, ident, source, facts)
-
-
 def read_test(path, number):
     meta = va_table.beside(path, sb.META_FILE)
     trials, problem = va_table.read_trials(path)
@@ -144,15 +117,7 @@ def read_test(path, number):
             or VF_NAME.match(path.parent.name)):
         return Test(number, path, None, None, None, None)
 
-    names = [path.parent.name, str(meta.get("session_id") or ""), path.stem]
-    match = next(filter(None, map(va_table.SESSION_NAME.fullmatch, names)), None)
-    ident = va_table.identity(match[0] if match else "", meta)
-    if not match:
-        ident.update(session_id=f"file_{number}", **va_table.first_start(path))
-    if _differ([ident] + [va_table.identity(n) for n in names], ("participant_code", "condition")):
-        row = va_table.not_scored(ident, NAMES_DIFFER, va_table.TRIALS_FILE)
-    else:
-        row = _score(path, trials, problem, ident)
+    match, row = va_table.score(path, trials, problem, meta, number)
     try:
         sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError:
@@ -182,7 +147,7 @@ def one_per_test(tests):
     # Of two copies the one that says more stays: a code, the gaze quality, the hospital's number.
     for test in sorted(tests, key=lambda t: (-sum(map(bool, t.row.values())), -len(t.row["session_id"]), t.number)):
         twin = next((k for k in kept if _is_copy(k, test)), None)
-        if twin and test.name and twin.name and _differ(
+        if twin and test.name and twin.name and va_table.differ(
                 [twin.row, test.row], ("participant_code", "condition", "run", "test_date", "test_time")):
             _refuse(twin, SAME_FILE)
             _refuse(test, SAME_FILE)

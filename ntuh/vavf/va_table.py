@@ -18,6 +18,7 @@ from pathlib import Path
 from ntuh.recording.session_bundle import parse_identity
 from ntuh.vavf import va_scoring
 from ntuh.vavf.stimuli import Staircase
+from ntuh.version import get_version
 
 TRIALS_FILE = "trial_events.csv"
 QUALITY_FILE = "sol_quality_metrics.json"
@@ -73,6 +74,8 @@ NOT_TRIALS = "not a trial_events file"
 NO_TRIALS = "no trials recorded"
 TRIAL_MISSING = "a trial is missing or repeated"
 NOT_VA = "not a VA test"            # gives no row at all
+NAMES_DIFFER = "the names of this test give different participants or conditions"
+SAVED_DIFFERS = "va_result.json and trial_events.csv have different trials"
 
 IDENTITY_COLUMNS = ("test_date", "test_time", "participant_code", "condition", "run", "session_id")
 # "(012)VA_s01_c3_sess1_20261118_100305": the hospital's own collection number (not always there), the
@@ -296,6 +299,44 @@ def first_start(path):
             at = datetime.fromtimestamp(float(start), _TAIWAN)
             return {"test_date": f"{at:%Y-%m-%d}", "test_time": f"{at:%H:%M:%S}"}
     return {}
+
+
+# ---------- the row of a session ----------
+def differ(idents, columns):
+    """Whether two of them name something else; an empty cell names nothing."""
+    return any(len({i[c].lower() for i in idents} - {""}) > 1 for c in columns)
+
+
+def _scored(path, trials, problem, ident):
+    source, seen = TRIALS_FILE, facts(path)
+    saved = beside(path, va_scoring.RESULT_FILE)
+    if trials is not None and saved.get("schema") == "ntuh.va_result":
+        try:
+            out = row(saved, ident, va_scoring.RESULT_FILE, seen)
+            same = same_trials(trials, [(t["cpd"], t["result"] == "PASS", t["trial_type"]) for t in saved["trials"]])
+            return out if same else not_scored(ident, SAVED_DIFFERS, source)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            pass                    # a damaged va_result.json: score the trials themselves
+    problem = problem or path_problem(trials)
+    if problem:
+        return not_scored(ident, problem, source)
+    result = va_scoring.build_result(trials, app_version=get_version("VA_center_opt"))
+    return row(result, ident, source, seen)
+
+
+def score(path, trials, problem, meta, number=0):
+    """(the match of the test's name, or None; the row) of the trial file of a VA test. trials and
+    problem are what read_trials(path) gave, meta what beside(path, META_FILE) gave; a file without
+    a test name anywhere is "file_<number>"."""
+    path = Path(path)
+    names = [path.parent.name, str(meta.get("session_id") or ""), path.stem]
+    match = next(filter(None, map(SESSION_NAME.fullmatch, names)), None)
+    ident = identity(match[0] if match else "", meta)
+    if not match:
+        ident.update(session_id=f"file_{number}", **first_start(path))
+    if differ([ident] + [identity(n) for n in names], ("participant_code", "condition")):
+        return match, not_scored(ident, NAMES_DIFFER, TRIALS_FILE)
+    return match, _scored(path, trials, problem, ident)
 
 
 # ---------- writing ----------
