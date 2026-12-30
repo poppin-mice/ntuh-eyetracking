@@ -1,0 +1,310 @@
+# -*- coding: utf-8 -*-
+"""The VA result table: one row per VA test, for the hospital team to open in Excel
+(doc/VA_center_opt.md, "VA result table").
+
+This module makes the row, reads trial_events.csv (also one saved again by Excel) and refuses a
+file it cannot trust: such a test is "not_scored" with a reason, never guessed. The values are
+those of ntuh.vavf.va_scoring; nothing is scored here. The name typed for a test leaves this module
+only when it is a participant code. No pygame; files are only read, except by write_csv().
+"""
+import codecs
+import csv
+import json
+import math
+import re
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from ntuh.recording.session_bundle import parse_identity
+from ntuh.vavf import va_scoring
+from ntuh.vavf.stimuli import Staircase
+
+TRIALS_FILE = "trial_events.csv"
+QUALITY_FILE = "sol_quality_metrics.json"
+
+# Every column and what it says, in the words of the README for the hospital team.
+COLUMN_MEANINGS = {
+    "test_date": "測驗日期（以測驗電腦的時鐘為準）。",
+    "test_time": "測驗開始的時間（以測驗電腦的時鐘為準）。",
+    "participant_code": "個案代碼。當時輸入的不是代碼時，這格留空。",
+    "condition": "測驗條件 C1 到 C5。當時沒有記錄就留空。",
+    "run": "第幾次測驗（資料夾名稱中 sess 後面的數字）。",
+    "judged_by": "用哪一種設備的視線資料判定通過或沒通過：Sol 是眼動眼鏡，Webcam 是網路攝影機，"
+                 "mixed 是同一次測驗中兩種都有。檔案沒有記錄就留空。",
+    "sol_valid_pct": "題目進行中，眼動眼鏡收到的視線資料裡，有效資料所占的比例（%）。數字越低，表示眼鏡越常"
+                     "沒有抓到視線。用網路攝影機判定，或當時沒有記錄，就留空。",
+    "status": "這次測驗的結果屬於哪一種情況，說明在下面。",
+    "old_screen_cpd": "舊版程式（1.8.0 之前）結果畫面上的「Final Spatial Freq」。"
+                      "這是「下一題會出現的等級」，個案不一定通過這個等級。",
+    "old_screen_va": "舊版程式（1.8.0 之前）結果畫面上的「Estimated VA Score」。這個換算方式沒有經過驗證。",
+    "highest_passed_cpd": "個案通過的最高等級。單位是 cpd（每一度視角裡有幾組條紋），數字越大，條紋越細。",
+    "last4_reversal_mean_cpd": "最後 4 個轉折點的平均等級（cpd）。轉折點是指和前一題的結果不同的那一題"
+                               "（從通過變成沒通過，或從沒通過變成通過）。轉折點不到 4 個就留空。",
+    "result_screen": "這次測驗如果用新版程式（1.8.0 起）計分，結果畫面第一行會顯示的文字。",
+    "stop_reason": "測驗為什麼結束：four_reversals 是已經有 4 個轉折點；max_streak 是連續通過，到了最細的等級；"
+                   "four_consecutive_fails 是連續 4 題沒通過；留空是還沒做完就停止。",
+    "n_trials": "一般題目的題數。",
+    "n_catch_trials": "「看不見的圖」的題數。這種題目的條紋細到沒有人看得見，不列入計分。",
+    "catch_passed": "「看不見的圖」被判定為通過的題數。圖看不見，所以每一次通過都是在沒有看到圖的"
+                    "情況下通過的。沒有這種題目就留空。",
+    "trials": "依順序列出每一題：數字是等級（cpd），P 是通過，F 是沒通過；cP 和 cF 是「看不見的圖」。",
+    "source": "這一列的數值從哪裡來：test 是測驗結束時直接記錄；va_result.json 是測驗當時存下的結果；"
+              "trial_events.csv 是用每一題的紀錄重新計算。",
+    "scored_by_version": "用哪一版的測驗程式計分。",
+    "check": "ok 表示這份紀錄沒有問題；其他文字是這一列不能計分的原因。",
+    "notice": "提醒：這是暫定結果，不可用於臨床判斷。",
+    "session_id": "測驗資料夾的名稱。當時輸入的不是代碼時，那一段會換成 [not-a-code]；"
+                  "file_ 加數字表示檔案沒有可以辨認的測驗名稱。",
+}
+COLUMNS = tuple(COLUMN_MEANINGS)
+STATUS_MEANINGS = {
+    "measured": "測驗正常做完，有測到結果。",
+    "ceiling": "個案通過到測驗最細的等級，測驗就結束了。實際能力可能更好，所以數值只代表「至少有這麼好」。",
+    "floor": "最後連續 4 題沒通過，而且已經退到最粗的等級（2 cpd）。新版程式會顯示「無法測得」"
+             "（Not measurable），舊版程式則會顯示一個分數。兩種都列在表中，要採用哪一種還沒有決定。",
+    "stopped_early": "測驗還沒做完就停止，所以沒有結果，只保留每一題的紀錄。",
+    "not_scored": "紀錄不完整或無法確認，所以不計分，原因寫在 check 欄。",
+}
+
+# Why a file gives no values (the "check" column).
+WORKBOOK = "Excel workbook: need the CSV"
+NOT_OPENED = "the file could not be opened"
+NOT_TRIALS = "not a trial_events file"
+NO_TRIALS = "no trials recorded"
+TRIAL_MISSING = "a trial is missing or repeated"
+NOT_VA = "not a VA test"            # gives no row at all
+
+IDENTITY_COLUMNS = ("test_date", "test_time", "participant_code", "condition", "run", "session_id")
+# "(012)VA_s01_c3_sess1_20261118_100305": the hospital's own collection number (not always there), the
+# User Name, the run and the start time.
+SESSION_NAME = re.compile(r"(?:[(（](?P<number>\d+)[)）]\s*)?VA_(?P<user>.+)_sess(?P<run>\d+)"
+                          r"_(?P<date>\d{8})_(?P<time>\d{6})", re.ASCII)
+_TRACKER_TAG = re.compile(r"[_-](?:sol|webcam)(?![A-Za-z0-9])", re.IGNORECASE)     # "s01_sol": not the code
+_REQUIRED = ("trial_number", "cpd", "result")
+_JUDGES = {"sol": "Sol", "webcam": "Webcam"}
+# A start time in seconds, whole. Excel rounds it to 1.8E+09, which saved once more is 1800000000.
+_EPOCH = re.compile(r"(?!\d{3}0{7})\d{10}(?:\.\d+)?", re.ASCII)
+_TAIWAN = timezone(timedelta(hours=8))          # the clock of the test PCs, wherever this runs
+
+
+# ---------- who and when ----------
+def _codes(user):
+    """(participant code, condition) in a typed User Name; "" for each one that is not there."""
+    found = parse_identity(_TRACKER_TAG.sub("", user)) if user.isascii() else {}
+    return found.get("subject_code") or "", found.get("condition_code") or ""
+
+
+def _recorded(meta, block, key):
+    block = (meta or {}).get(block)
+    return str(block.get(key) or "") if isinstance(block, dict) else ""
+
+
+def identity(name, meta=None):
+    """The IDENTITY_COLUMNS of a test from its folder name and, before it, its session_meta.json.
+    All empty for a name that is not one of a VA test. The User Name is returned only when it is a
+    code; otherwise session_id has [not-a-code] in its place."""
+    out = dict.fromkeys(IDENTITY_COLUMNS, "")
+    m = SESSION_NAME.fullmatch(name)
+    code, condition = _codes(m["user"]) if m else ("", "")
+    if m:
+        d, t = m["date"], m["time"]
+        out.update(test_date=f"{d[:4]}-{d[4:6]}-{d[6:]}", test_time=f"{t[:2]}:{t[2:4]}:{t[4:]}", run=m["run"],
+                   session_id=(f"({m['number']})" if m["number"] else "")
+                   + f"VA_{m['user'] if code else '[not-a-code]'}_sess{m['run']}_{d}_{t}")
+    recorded = _recorded(meta, "condition", "condition_code")
+    out["participant_code"] = _codes(_recorded(meta, "subject", "subject_code"))[0] or code
+    out["condition"] = recorded if re.fullmatch("C[1-5]", recorded) else condition
+    return out
+
+
+# ---------- the row ----------
+def _blank(ident, source):
+    return {**dict.fromkeys(COLUMNS, ""), **ident, "source": source, "notice": va_scoring.PROVISIONAL_TEXT}
+
+
+def _g(value):
+    return "" if value is None else f"{value:g}"
+
+
+def row(result, ident, source, facts=None):
+    """The row of a scored test: result is the content of va_result.json (va_scoring.build_result),
+    ident from identity(), facts from facts(). Every value is text."""
+    stop = result["stop_reason"]
+    catch = [t["result"] for t in result["trials"] if t["trial_type"] == "catch"]
+    out = _blank(ident, source)
+    out.update(facts or {})
+    out.update(
+        status=("stopped_early" if stop is None else "floor" if result["floor"]
+                else "ceiling" if stop == "max_streak" else "measured"),
+        stop_reason=stop or "",
+        n_trials=str(result["n_normal_trials"]), n_catch_trials=str(len(catch)),
+        catch_passed=str(catch.count("PASS")) if catch else "",
+        trials=" ".join(("c" if t["trial_type"] == "catch" else _g(t["cpd"])) + t["result"][0]
+                        for t in result["trials"]),
+        scored_by_version=result["app_version"] or "", check="ok")
+    if stop is not None:            # a test stopped with Q showed no result, in any version
+        out.update(old_screen_cpd=_g(result["legacy"]["next_level_cpd"]),
+                   old_screen_va=_g(result["legacy"]["va_score"]),
+                   highest_passed_cpd=_g(result["rules"]["highest_passed_cpd"]),
+                   last4_reversal_mean_cpd=_g(result["rules"]["last4_reversal_mean_cpd"]),
+                   result_screen=va_scoring.result_lines(result)[0])
+    return out
+
+
+def not_scored(ident, check, source):
+    """The row of a test whose file cannot be trusted: who, when and why, and no values."""
+    return {**_blank(ident, source), "status": "not_scored", "check": check}
+
+
+# ---------- reading trial_events.csv ----------
+def _decode(raw, errors="strict"):
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return raw.decode("utf-16", errors)
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("cp950", errors)      # saved by Excel on a Chinese Windows
+
+
+def _header(line):
+    """(delimiter, column names) of the first line; no names when it is not a trial_events header."""
+    delimiter = max(",;\t", key=line.count)
+    names = [name.strip().lower() for name in next(csv.reader([line], delimiter=delimiter), [])]
+    ok = all(names.count(c) == 1 for c in _REQUIRED)
+    return delimiter, names if ok else []
+
+
+def has_trial_columns(path):
+    """Whether the first line of a CSV is a trial_events header. Reads no more than that line."""
+    with open(path, "rb") as f:
+        first = f.readline(4096)
+    return bool(_header(_decode(first, "ignore").strip("\r\n"))[1])
+
+
+def read_rows(path):
+    """([{column: text}, ...], None) without the blank rows, or (None, why the file is refused)."""
+    path = Path(path)
+    if path.suffix.lower() in (".xlsx", ".xls"):
+        return None, WORKBOOK
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None, NOT_OPENED
+    if raw.startswith(b"PK"):
+        return None, WORKBOOK
+    try:
+        lines = _decode(raw).splitlines()
+        delimiter, names = _header(lines[0] if lines else "")
+        rows = [[c.strip() for c in r] for r in csv.reader(lines[1:], delimiter=delimiter)]
+    except (UnicodeError, csv.Error):
+        return None, NOT_TRIALS
+    if not names:
+        return None, NOT_TRIALS
+    return [dict(zip(names, r)) for r in rows if any(r)], None
+
+
+def _number(text):
+    """A finite number, else None."""
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def read_trials(path):
+    """([(cpd, passed, "normal" | "catch"), ...], None) in the order of the test, whatever order the
+    rows are in. A file that is refused gives (None, why); one without a trial gives ([], NO_TRIALS)."""
+    rows, problem = read_rows(path)
+    if problem:
+        return None, problem
+    if any(r.get("side", "").upper() == "VF" for r in rows):
+        return None, NOT_VA
+    if not rows:
+        return [], NO_TRIALS
+    trials = []
+    for n, r in enumerate(rows, start=1):
+        cpd, result = _number(r.get("cpd")), r.get("result", "").upper()
+        kind = r.get("trial_type", "").lower() or "normal"
+        for column, ok in (("cpd", cpd is not None), ("result", result in ("PASS", "FAIL")),
+                           ("trial_type", kind in ("normal", "catch"))):
+            if not ok:
+                return None, f"row {n}: unreadable {column}"
+        trials.append((_number(r.get("trial_number")), (cpd, result == "PASS", kind)))
+    numbers = [number for number, _ in trials]
+    if None in numbers or sorted(numbers) != list(range(1, len(trials) + 1)):
+        return None, TRIAL_MISSING
+    return [trial for _, trial in sorted(trials)], None
+
+
+def path_problem(trials):
+    """None when the normal trials are the levels the staircase of the VA test shows for these
+    outcomes, else the first one that is not. It finds a trial that left no row, a catch trial
+    without its label, and any other staircase."""
+    stair = Staircase(**va_scoring.STAIRCASE)
+    for n, (cpd, passed, kind) in enumerate(trials, start=1):
+        if kind == "catch":
+            continue
+        if stair.done():
+            return f"row {n}: {cpd:g} cpd, staircase had already ended"
+        if abs(cpd - stair.freq) > 1e-6:
+            return f"row {n}: {cpd:g} cpd, staircase expects {stair.freq:g}"
+        stair.update(passed)
+    return None
+
+
+def same_trials(a, b):
+    """The same outcomes at the same levels. Excel may have shortened the level of a catch trial;
+    the levels of the staircase are 2 cpd apart."""
+    return len(a) == len(b) and all(abs(x[0] - y[0]) < 0.1 and x[1:] == y[1:] for x, y in zip(a, b))
+
+
+# ---------- what else the session says ----------
+def beside(path, name):
+    """The JSON object saved beside a session's trial_events.csv; {} when there is none or it is
+    unreadable. A trial file under another name may share its folder with other tests, so nothing
+    beside it counts."""
+    path = Path(path)
+    if path.name.lower() != TRIALS_FILE:
+        return {}
+    try:
+        data = json.loads((path.parent / name).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def facts(path):
+    """judged_by and sol_valid_pct of a trial file. Facts only: they never refuse a row."""
+    judges = {_JUDGES.get(r.get("eval_source", "").lower(), "") for r in read_rows(path)[0] or []}
+    judged_by = "mixed" if len(judges) > 1 else "".join(judges)
+    valid = ""
+    if judged_by != "Webcam":
+        try:
+            pct = beside(path, QUALITY_FILE)["trial_validity"]["sol_combined"]["validity_pct"]
+            valid = f"{pct:.1f}" if math.isfinite(pct) else ""
+        except Exception:           # whatever is wrong with this file, the row stays
+            pass
+    return {"judged_by": judged_by, "sol_valid_pct": valid}
+
+
+def first_start(path):
+    """test_date and test_time from the start of trial 1; {} when the file no longer has it."""
+    for r in read_rows(path)[0] or []:
+        start = r.get("start_timestamp", "")
+        if _number(r.get("trial_number")) == 1 and _EPOCH.fullmatch(start):
+            at = datetime.fromtimestamp(float(start), _TAIWAN)
+            return {"test_date": f"{at:%Y-%m-%d}", "test_time": f"{at:%H:%M:%S}"}
+    return {}
+
+
+# ---------- writing ----------
+def write_csv(path, rows, columns=COLUMNS):
+    """A CSV that a double-click opens correctly in Excel (UTF-8 with BOM, comma, CRLF). A text that
+    Excel would run as a formula gets a leading '."""
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.writer(f)
+        writer.writerow(columns)
+        for r in rows:
+            cells = [str(r.get(c, "")) for c in columns]
+            writer.writerow(["'" + c if c.startswith(("=", "+", "-", "@")) else c for c in cells])

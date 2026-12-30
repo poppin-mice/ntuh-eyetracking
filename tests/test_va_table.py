@@ -1,0 +1,329 @@
+# -*- coding: utf-8 -*-
+"""ntuh/vavf/va_table.py: one row of the VA result table, and which trial files are refused.
+
+Runs are written as in test_va_scoring.py ("P2 F4"), with "cF" / "cP" for a catch trial. Synthetic
+runs, dates and participant codes only.
+"""
+import csv
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from test_va_scoring import PATTERNS
+
+from ntuh.vavf import va_scoring, va_table
+from ntuh.version import get_version
+
+FOLDER = "VA_s01_c3_sess1_20261118_100305"
+START = datetime(2026, 11, 18, 10, 3, 5, 250000, timezone(timedelta(hours=8))).timestamp()
+CATCH_CPD = 26.12345678901234
+COLUMNS_10 = ["trial_number", "cpd", "side", "start_timestamp", "end_timestamp", "result",
+              "stim_x", "stim_y", "eval_source", "trial_type"]          # as recorder.py writes them
+EXAMPLE = "P2 P4 cF cF cF P6 F8 P6 F8 F6 F4 F2"         # the worked example of doc/VA_center_opt.md
+
+
+def trials_of(text):
+    """"P2 cF" -> [(2.0, True, "normal"), (CATCH_CPD, False, "catch")]"""
+    return [(CATCH_CPD, t[1] == "P", "catch") if t[0] == "c" else (float(t[1:]), t[0] == "P", "normal")
+            for t in text.split()]
+
+
+def table(text, source="Sol", start=START):
+    """The content of trial_events.csv as a list of rows, header first."""
+    return [list(COLUMNS_10)] + [
+        [str(i), str(cpd), "left", str(start + 10 * i - 10), str(start + 10 * i - 5),
+         "PASS" if passed else "FAIL", "960", "540", source, kind]
+        for i, (cpd, passed, kind) in enumerate(trials_of(text), start=1)]
+
+
+def write_table(path, rows, encoding="utf-8", delimiter=","):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", newline="", encoding=encoding) as f:
+        csv.writer(f, delimiter=delimiter).writerows(rows)
+    return path
+
+
+def session(root, text=EXAMPLE, name=FOLDER, **kwargs):
+    """A session folder with only a trial_events.csv. Returns the path of that file."""
+    return write_table(root / name / "trial_events.csv", table(text, **kwargs))
+
+
+def problem_of(path):
+    trials, problem = va_table.read_trials(path)
+    return problem or va_table.path_problem(trials)
+
+
+def row_of(text, facts=None):
+    result = va_scoring.build_result(trials_of(text), app_version="1.19.2")
+    return va_table.row(result, va_table.identity(FOLDER), "trial_events.csv", facts)
+
+
+# ---------- the row ----------
+def test_the_worked_example_gives_exactly_the_documented_row():
+    row = row_of(EXAMPLE, {"judged_by": "Sol", "sol_valid_pct": "87.3"})
+    assert row == {
+        "test_date": "2026-11-18", "test_time": "10:03:05", "participant_code": "s01",
+        "condition": "C3", "run": "1", "judged_by": "Sol", "sol_valid_pct": "87.3", "status": "floor",
+        "old_screen_cpd": "2", "old_screen_va": "0.1", "highest_passed_cpd": "6",
+        "last4_reversal_mean_cpd": "", "result_screen": "Not measurable (<= 2 cpd floor)",
+        "stop_reason": "four_consecutive_fails", "n_trials": "9", "n_catch_trials": "3",
+        "catch_passed": "0", "trials": "2P 4P cF cF cF 6P 8F 6P 8F 6F 4F 2F",
+        "source": "trial_events.csv", "scored_by_version": "1.19.2", "check": "ok",
+        "notice": "PROVISIONAL - not for clinical use", "session_id": FOLDER}
+    assert tuple(row) == va_table.COLUMNS
+
+
+def test_the_columns_and_their_order():
+    assert va_table.COLUMNS == (
+        "test_date", "test_time", "participant_code", "condition", "run", "judged_by", "sol_valid_pct",
+        "status", "old_screen_cpd", "old_screen_va", "highest_passed_cpd", "last4_reversal_mean_cpd",
+        "result_screen", "stop_reason", "n_trials", "n_catch_trials", "catch_passed", "trials", "source",
+        "scored_by_version", "check", "notice", "session_id")
+    assert tuple(va_table.COLUMN_MEANINGS) == va_table.COLUMNS and all(va_table.COLUMN_MEANINGS.values())
+    assert tuple(va_table.STATUS_MEANINGS) == ("measured", "ceiling", "floor", "stopped_early", "not_scored")
+
+
+STATUS_OF_PATTERN = {"four_fails_in_a_row_at_the_floor": "floor", "passes_all_the_way_up": "ceiling",
+                     "stopped_by_the_operator": "stopped_early"}
+
+
+@pytest.mark.parametrize("name, text, legacy, highest, reversals, mean, stop, floor", PATTERNS,
+                         ids=[p[0] for p in PATTERNS])
+def test_status_and_values_of_each_pattern(name, text, legacy, highest, reversals, mean, stop, floor):
+    row = row_of(text)
+    assert row["status"] == STATUS_OF_PATTERN.get(name, "measured")
+    values = [row[c] for c in ("old_screen_cpd", "old_screen_va", "highest_passed_cpd",
+                               "last4_reversal_mean_cpd", "result_screen")]
+    if stop is None:                            # stopped with Q: no value, the trials stay
+        assert values == [""] * 5 and row["stop_reason"] == ""
+    else:
+        assert values == [f"{legacy:g}", f"{min(0.9, legacy / 20):g}", f"{highest:g}",
+                          "" if mean is None else f"{mean:g}",
+                          va_scoring.result_lines(va_scoring.build_result(trials_of(text)))[0]]
+        assert row["stop_reason"] == stop
+    assert (row["n_trials"], row["n_catch_trials"], row["catch_passed"]) == (str(len(text.split())), "0", "")
+    assert row["trials"] == " ".join(t[1:] + t[0] for t in text.split())
+
+
+def test_catch_passed_counts_the_passes_without_seeing():
+    row = row_of("P2 P4 cP cF cP F6")
+    assert (row["n_trials"], row["n_catch_trials"], row["catch_passed"]) == ("3", "3", "2")
+    assert row["trials"] == "2P 4P cP cF cP 6F"
+
+
+def test_a_refused_file_has_its_identity_the_reason_and_no_values():
+    row = va_table.not_scored(va_table.identity(FOLDER), va_table.NO_TRIALS, "trial_events.csv")
+    assert {c: v for c, v in row.items() if v} == {
+        "test_date": "2026-11-18", "test_time": "10:03:05", "participant_code": "s01", "condition": "C3",
+        "run": "1", "status": "not_scored", "source": "trial_events.csv", "check": "no trials recorded",
+        "notice": va_scoring.PROVISIONAL_TEXT, "session_id": FOLDER}
+    assert tuple(row) == va_table.COLUMNS
+
+
+# ---------- who and when ----------
+@pytest.mark.parametrize("name, code, condition, run", [
+    ("VA_s01_c3_sess1_20261118_100305", "s01", "C3", "1"),
+    ("VA_K03_sess12_20261118_100305", "K03", "", "12"),
+    ("VA_s05_c5-1_sess1_20261118_100305", "s05", "C5", "1"),
+    ("VA_s01_sol_sess2_20261118_100305", "s01", "", "2"),               # the tracker is not the code
+    ("VA_s01_webcam_sess1_20261118_100305", "s01", "", "1"),
+    ("VA_s01_Sol_c3_sess1_20261118_100305", "s01", "C3", "1"),
+    ("VA_s01_c3_sol-2_sess1_20261118_100305", "s01", "C3", "1"),
+    ("(012)VA_s01_sol_sess1_20261118_100305", "s01", "", "1"),          # the hospital's own number
+])
+def test_identity_from_a_folder_name(name, code, condition, run):
+    assert va_table.identity(name) == {
+        "test_date": "2026-11-18", "test_time": "10:03:05", "participant_code": code,
+        "condition": condition, "run": run, "session_id": name}
+
+
+@pytest.mark.parametrize("name, session_id", [
+    ("VA_Testname_sess1_20261118_100305", "VA_[not-a-code]_sess1_20261118_100305"),
+    ("VA_s01 Testname_sess1_20261118_100305", "VA_[not-a-code]_sess1_20261118_100305"),
+    ("VA_測試者_sess1_20261118_100305", "VA_[not-a-code]_sess1_20261118_100305"),
+    ("VA_s０1_sess1_20261118_100305", "VA_[not-a-code]_sess1_20261118_100305"),     # not ASCII
+    ("(012)VA_Testname_sol_sess1_20261118_100305", "(012)VA_[not-a-code]_sess1_20261118_100305"),
+    ("（012）VA_Testname_sess1_20261118_100305", "(012)VA_[not-a-code]_sess1_20261118_100305"),
+])
+def test_a_name_that_is_not_a_code_is_never_returned(name, session_id):
+    ident = va_table.identity(name)
+    assert (ident["participant_code"], ident["session_id"]) == ("", session_id)
+    assert (ident["test_date"], ident["test_time"], ident["run"]) == ("2026-11-18", "10:03:05", "1")
+
+
+@pytest.mark.parametrize("name", ["012", "new folder", "VF_s01_sess1_20261118_100305", "trial_events",
+                                  "VA_s01_sess1_20261118_100305_Testname", "VA_s01_20261118_100305"])
+def test_any_other_name_says_nothing(name):
+    assert set(va_table.identity(name).values()) == {""}
+
+
+def test_the_session_record_comes_before_the_folder_name():
+    meta = {"subject": {"subject_code": "s02"}, "condition": {"condition_code": "C5"}}
+    ident = va_table.identity("VA_Testname_sess1_20261118_100305", meta)
+    assert (ident["participant_code"], ident["condition"]) == ("s02", "C5")
+    assert ident["session_id"] == "VA_[not-a-code]_sess1_20261118_100305"       # still hides the name
+    unknown = {"subject": {"subject_code": None}, "condition": {"condition_code": None}}
+    assert va_table.identity(FOLDER, unknown) == va_table.identity(FOLDER)
+    typed = {"subject": {"subject_code": "Testname"}, "condition": {"condition_code": "Testname"}}
+    assert "Testname" not in va_table.identity("VA_x_sess1_20261118_100305", typed).values()
+
+
+# ---------- reading trial_events.csv ----------
+def test_a_file_written_by_the_app_is_read_in_full(tmp_path):
+    assert va_table.read_trials(session(tmp_path)) == (trials_of(EXAMPLE), None)
+    assert va_table.path_problem(trials_of(EXAMPLE)) is None
+
+
+def test_the_9_column_file_of_the_older_versions_gives_the_same_trials(tmp_path):
+    text = "P2 P4 P6 F8 F6 P4 P6 P8 F10 P8"
+    old = write_table(tmp_path / "old.csv", [r[:9] for r in table(text)])
+    assert va_table.read_trials(old) == va_table.read_trials(session(tmp_path, text)) == (trials_of(text), None)
+
+
+def _short_numbers(rows):
+    """What Excel writes for these cells: 2 for 2.0, 1.8E+09 for a time, a shorter catch level."""
+    return [rows[0]] + [[r[0], "26.12346" if r[9] == "catch" else f"{float(r[1]):g}", r[2], "1.8E+09", "1.8E+09"]
+                        + r[5:] for r in rows[1:]]
+
+
+@pytest.mark.parametrize("change, encoding, delimiter", [
+    (lambda rows: rows, "utf-8-sig", ","),
+    (lambda rows: [rows[0] + ["備註"]] + [r + ["右眼"] for r in rows[1:]], "cp950", ","),
+    (_short_numbers, "utf-8", ","),
+    (lambda rows: rows + [[""] * 10] * 3, "utf-8", ","),
+    (lambda rows: rows, "utf-8", ";"),
+    (lambda rows: rows, "utf-8", "\t"),
+    (lambda rows: rows, "utf-16", "\t"),                        # Excel's "Unicode text"
+    (lambda rows: [rows[0]] + rows[:0:-1], "utf-8", ","),       # sorted another way
+    (lambda rows: [[f" {c.upper()} " for c in r] for r in rows], "utf-8", ","),
+], ids=["bom", "cp950", "short_numbers", "blank_rows", "semicolon", "tab", "utf16", "sorted", "case_and_spaces"])
+def test_a_file_saved_again_by_excel_gives_the_same_trials(tmp_path, change, encoding, delimiter):
+    path = write_table(tmp_path / "saved.csv", change(table(EXAMPLE)), encoding, delimiter)
+    trials, problem = va_table.read_trials(path)
+    assert problem is None and va_table.path_problem(trials) is None
+    assert va_table.same_trials(trials, trials_of(EXAMPLE))
+    normal = lambda ts: [t for t in ts if t[2] == "normal"]
+    assert normal(trials) == normal(trials_of(EXAMPLE))
+
+
+def _with(row, column, value):
+    rows = table(EXAMPLE)
+    rows[row][COLUMNS_10.index(column)] = value
+    return rows
+
+
+@pytest.mark.parametrize("rows, problem", [
+    (table(EXAMPLE)[:1], "no trials recorded"),
+    (table(EXAMPLE)[:1] + [[""] * 10] * 2, "no trials recorded"),
+    ([["trial_number", "level", "result"], ["1", "2.0", "PASS"]], "not a trial_events file"),
+    ([[]], "not a trial_events file"),
+    ([table(EXAMPLE)[0] + ["cpd"]] + [r + ["4"] for r in table(EXAMPLE)[1:]], "not a trial_events file"),
+    (_with(2, "cpd", "four"), "row 2: unreadable cpd"),
+    (_with(2, "cpd", "nan"), "row 2: unreadable cpd"),
+    (_with(2, "cpd", ""), "row 2: unreadable cpd"),
+    (_with(7, "result", "?"), "row 7: unreadable result"),
+    (_with(3, "trial_type", "acc_target"), "row 3: unreadable trial_type"),
+    (_with(4, "trial_number", "3"), "a trial is missing or repeated"),
+    (_with(4, "trial_number", ""), "a trial is missing or repeated"),
+    (table(EXAMPLE)[:5] + table(EXAMPLE)[6:], "a trial is missing or repeated"),
+    (table(EXAMPLE)[:1] + table(EXAMPLE)[2:], "a trial is missing or repeated"),
+    (_with(6, "cpd", "8.0"), "row 6: 8 cpd, staircase expects 6"),
+    (_with(3, "trial_type", ""), "row 3: 26.1235 cpd, staircase expects 6"),        # an unlabelled catch trial
+    (_with(6, "result", "FAIL"), "row 7: 8 cpd, staircase expects 4"),
+    (table(EXAMPLE + " F2"), "row 13: 2 cpd, staircase had already ended"),
+])
+def test_what_is_refused_and_why(tmp_path, rows, problem):
+    assert problem_of(write_table(tmp_path / "trial_events.csv", rows)) == problem
+
+
+def test_a_missing_trial_is_refused_also_when_the_rows_were_numbered_again(tmp_path):
+    """An error trial that moved the staircase without leaving a row."""
+    assert problem_of(session(tmp_path, "P2 P4 P6 P6 P8")) == "row 4: 6 cpd, staircase expects 8"
+
+
+def test_a_workbook_is_refused_whatever_it_is_called(tmp_path):
+    for name in ("trial_events.xlsx", "trial_events.xls", "trial_events.csv"):
+        (tmp_path / name).write_bytes(b"PK\x03\x04 not really a workbook")
+        assert va_table.read_trials(tmp_path / name) == (None, "Excel workbook: need the CSV")
+
+
+def test_bytes_that_are_no_text_and_a_file_that_cannot_be_opened(tmp_path):
+    (tmp_path / "trial_events.csv").write_bytes(b"\xff\x00\x81\xfe\xff" * 9)
+    assert va_table.read_trials(tmp_path / "trial_events.csv") == (None, "not a trial_events file")
+    assert va_table.read_trials(tmp_path / "gone.csv") == (None, "the file could not be opened")
+
+
+def test_a_vf_file_is_not_a_va_test(tmp_path):
+    rows = [r[:2] + ["VF"] + r[3:9] for r in table("P2 P4")[1:]]
+    path = write_table(tmp_path / "trial_events.csv", [COLUMNS_10[:9]] + rows)
+    assert va_table.read_trials(path) == (None, va_table.NOT_VA)
+
+
+def test_same_trials():
+    trials = trials_of(EXAMPLE)
+    assert va_table.same_trials(trials, [(round(cpd, 2), passed, kind) for cpd, passed, kind in trials])
+    assert not va_table.same_trials(trials, trials[:-1])
+    assert not va_table.same_trials(trials, trials[:-1] + [(2.0, True, "normal")])
+    assert not va_table.same_trials(trials, trials[:-1] + [(4.0, False, "normal")])
+
+
+# ---------- the facts beside the trials ----------
+def quality(path, value):
+    (path.parent / "sol_quality_metrics.json").write_text(
+        json.dumps({"trial_validity": {"sol_combined": {"validity_pct": value, "samples": 100}}}), encoding="utf-8")
+
+
+def test_judged_by_and_the_share_of_valid_gaze(tmp_path):
+    path = session(tmp_path)
+    assert va_table.facts(path) == {"judged_by": "Sol", "sol_valid_pct": ""}
+    quality(path, 87.2649)
+    assert va_table.facts(path) == {"judged_by": "Sol", "sol_valid_pct": "87.3"}
+    session(tmp_path, source="Webcam")
+    assert va_table.facts(path) == {"judged_by": "Webcam", "sol_valid_pct": ""}     # says nothing about this test
+    rows = table(EXAMPLE)
+    rows[1][8] = "Webcam"
+    assert va_table.facts(write_table(path, rows))["judged_by"] == "mixed"
+    assert va_table.facts(write_table(path, [r[:8] for r in table(EXAMPLE)]))["judged_by"] == ""
+    assert va_table.facts(session(tmp_path, source="Testname"))["judged_by"] == ""  # never free text
+
+
+@pytest.mark.parametrize("text", [
+    "", "{", "[]", "null", '{"trial_validity": null}', '{"trial_validity": {}}', '{"trial_validity": {"sol_combined": 5}}',
+    '{"trial_validity": {"sol_combined": {"validity_pct": null}}}',
+    '{"trial_validity": {"sol_combined": {"validity_pct": "Testname"}}}',
+    '{"trial_validity": {"sol_combined": {"validity_pct": NaN}}}'])
+def test_a_bad_quality_file_leaves_the_cell_empty(tmp_path, text):
+    path = session(tmp_path)
+    (path.parent / "sol_quality_metrics.json").write_text(text, encoding="utf-8")
+    assert va_table.facts(path) == {"judged_by": "Sol", "sol_valid_pct": ""}
+
+
+def test_only_trial_events_csv_itself_owns_the_files_beside_it(tmp_path):
+    """A loose file shares its folder with other tests: what lies beside it can be theirs."""
+    loose = write_table(tmp_path / "trial_events (1).csv", table(EXAMPLE))
+    quality(loose, 50.0)
+    assert va_table.facts(loose) == {"judged_by": "Sol", "sol_valid_pct": ""}
+    assert va_table.beside(loose, "sol_quality_metrics.json") == {}
+
+
+def test_the_start_time_of_a_file_without_a_name(tmp_path):
+    assert va_table.first_start(session(tmp_path)) == {"test_date": "2026-11-18", "test_time": "10:03:05"}
+    for start in ("1.8E+09", "1790000000", ""):                 # rounded by Excel: not a time any more
+        path = write_table(tmp_path / "x.csv", _with(1, "start_timestamp", start))
+        assert va_table.first_start(path) == {}
+
+
+# ---------- writing ----------
+def test_the_file_opens_in_excel_and_no_cell_is_a_formula(tmp_path):
+    path = tmp_path / "out.csv"
+    va_table.write_csv(path, [{"a": "=1+1", "b": "-2"}, {"a": "@x", "b": "", "c": "2P, 4P"}], ("a", "b", "c"))
+    assert path.read_bytes() == b"\xef\xbb\xbfa,b,c\r\n'=1+1,'-2,\r\n'@x,,\"2P, 4P\"\r\n"
+    va_table.write_csv(path, [row_of(EXAMPLE)])
+    assert path.read_bytes()[3:].isascii()
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        assert list(csv.DictReader(f)) == [row_of(EXAMPLE)]
+
+
+def test_the_version_that_scored_is_in_the_row():
+    result = va_scoring.build_result(trials_of(EXAMPLE), app_version=get_version("VA_center_opt"))
+    assert va_table.row(result, va_table.identity(FOLDER), "test")["scored_by_version"] == get_version("VA_center_opt")
