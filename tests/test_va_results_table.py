@@ -39,10 +39,15 @@ def snapshot(folder):
             for p in sorted(folder.rglob("*")) if p.is_file()}
 
 
-def save_result(path, text=EXAMPLE, **changes):
+def save_result(path, text=EXAMPLE, rule=None, **changes):
     """The va_result.json the app leaves beside a trial_events.csv."""
-    result = va_scoring.build_result(trials_of(text), app_version="1.8.0")
+    result = va_scoring.build_result(trials_of(text), rule, app_version="1.8.0")
     (path.parent / "va_result.json").write_text(json.dumps({**result, **changes}), encoding="utf-8")
+
+
+def save_meta(path, **blocks):
+    """The session_meta.json of a VA session, as far as the tool reads it."""
+    (path.parent / "session_meta.json").write_text(json.dumps({"session_kind": "va", **blocks}), encoding="utf-8")
 
 
 # ---------- the table ----------
@@ -275,6 +280,60 @@ def test_a_saved_result_is_used_as_it_is(tmp_path):
     session(tmp_path / "data", text="")                                          # Q before the first trial
     save_result(path, text="")
     assert run(tmp_path, tmp_path / "data")[1][0]["status"] == "stopped_early"
+
+
+def test_the_rule_the_test_ran_with_is_used(tmp_path):
+    """First that of va_result.json, then the settings in session_meta.json, then the default."""
+    path = session(tmp_path / "data", text=MEASURED)
+    seen = lambda: run(tmp_path, tmp_path / "data")[1][0]
+    assert seen()["result_screen"] == "Threshold: 7.50 cpd"
+    save_meta(path, config={"va_threshold_rule": "highest_passed", "va_conversion": "cpd_div_30"})
+    assert (seen()["result_screen"], seen()["source"]) == ("Threshold: 8.00 cpd", "trial_events.csv")
+    save_result(path, MEASURED, rule="legacy_next_level")
+    assert (seen()["result_screen"], seen()["source"]) == ("Threshold: 10.00 cpd", "va_result.json")
+    (path.parent / "va_result.json").unlink()
+    for config in ({"va_threshold_rule": "Testname"}, {"va_threshold_rule": ["x"]}, "x", None):
+        save_meta(path, config=config)
+        assert seen()["result_screen"] == "Threshold: 7.50 cpd"
+
+
+@pytest.mark.parametrize("changes", [
+    {"threshold_cpd": 17.5}, {"measurable": False}, {"floor": True}, {"ceiling": True}, {"stop_reason": "max_streak"},
+    {"stop_reason": None}, {"rules": {}}, {"legacy": {"next_level_cpd": 10.0, "va_score": 0.9}}, {"legacy": None},
+    {"rules": {"last4_reversal_mean_cpd": 7.5, "highest_passed_cpd": 18.0, "legacy_next_level_cpd": 10.0}},
+], ids=str)
+def test_a_saved_result_with_another_value_is_refused(tmp_path, changes):
+    save_result(session(tmp_path / "data", text=MEASURED), MEASURED, **changes)
+    code, rows, _, readme = run(tmp_path, tmp_path / "data")
+    assert (code, rows[0]["status"], rows[0]["check"]) == (
+        1, "not_scored", "va_result.json has other values than its trials give")
+    assert f"{rows[0]['check']}：" in readme
+
+
+def test_a_saved_result_does_not_replace_the_check_of_the_trials(tmp_path):
+    """Both files say the same, but no staircase of the VA test shows these levels."""
+    save_result(session(tmp_path / "data", text="P2 P6 P8"), "P2 P6 P8")
+    code, rows, _, _ = run(tmp_path, tmp_path / "data")
+    assert (code, rows[0]["check"]) == (1, "row 2: 6 cpd, staircase expects 4")
+
+
+@pytest.mark.parametrize("version, shown", [("1.18.0", "1.18.0"), ("=1+1", None), (None, None), ("Testname", None),
+                                            ({"a": 1}, None)])
+def test_only_a_version_number_is_shown_as_one(tmp_path, version, shown):
+    save_result(session(tmp_path / "data"), app_version=version)
+    row = run(tmp_path, tmp_path / "data")[1][0]
+    assert (row["source"], row["scored_by_version"]) == ("va_result.json", shown or get_version("VA_center_opt"))
+
+
+@pytest.mark.parametrize("trial", [{"result": ""}, {"result": None}, {"result": "FAIL"}, {"cpd": None}, {"cpd": 4.0},
+                                   {"trial_type": "catch"}, None], ids=str)
+def test_one_wrong_trial_in_a_saved_result_is_refused(tmp_path, trial):
+    path = session(tmp_path / "data")
+    trials = va_scoring.build_result(trials_of(EXAMPLE))["trials"]
+    trials[0] = trial and {**trials[0], **trial}
+    save_result(path, trials=trials)
+    code, rows, _, _ = run(tmp_path, tmp_path / "data")
+    assert (code, rows[0]["check"]) == (1, va_table.SAVED_DIFFERS)
 
 
 def test_a_saved_result_of_other_trials_is_refused(tmp_path):
