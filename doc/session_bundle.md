@@ -449,6 +449,8 @@ python tools/rescore_session.py <session folder> [--out <folder>]
   session (it has an `exception` event with `where: trial`) can rescore differently.
 - Mapping the gaze samples again, with another homography or offset, needs the full-rate samples of
   bundle v2.
+- For one table of many VA tests, also from before the bundle, use `python tools/va_results_table.py`
+  ([VA result table](VA_center_opt.md#va-result-table)). It refuses a session with such an exception.
 
 ## Compatibility
 
