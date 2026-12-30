@@ -28,7 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ntuh.recording import session_bundle as sb  # noqa: E402
-from ntuh.vavf import va_table  # noqa: E402
+from ntuh.vavf import va_scoring, va_table  # noqa: E402
 
 LOCAL_COLUMNS = ("file", "table_row", "note", "session_id", "path")     # table_row: as Excel numbers it
 VIDEOS = (".mp4", ".avi", ".mov", ".mkv", ".h264")
@@ -70,9 +70,15 @@ class Test:
     name: tuple | None      # User Name, run, date, time of the folder; None without a VA test name
     trials: list | None
     problem: str | None     # why there are no trials
-    start: float | None     # of trial 1, seconds since 1970; None when the file no longer has it
+    starts: dict            # va_table.start_times()
     row: dict | None        # None: not a VA test
+    rule_from: int = 0      # who says how it was scored: 2 its va_result.json, 1 its settings, 0 nobody
     copy_of: "Test | None" = None
+
+    @property
+    def shown_path(self):
+        """The file, or the folder that does not have it."""
+        return self.path.parent if self.problem == va_table.NO_FILE else self.path
 
 
 # ---------- finding the files ----------
@@ -94,8 +100,8 @@ def _raise(error):
 def find_files(inputs):
     """(the trial files, [(path, why)] of what looks like it could hold a VA test but was left out).
     A folder with the name of a test or a session_meta.json is a session: its trial_events.csv is
-    listed also when it is missing, and nothing else in it is looked at when it is there. Any other
-    folder can hold loose files and sessions side by side."""
+    listed also when it is missing, and no other file in it is looked at when it is there. In any
+    other folder every trial file counts. Subfolders are always searched, those of a session too."""
     files, left_out = {}, {}
     for given in inputs:
         if given.is_file():
@@ -116,9 +122,7 @@ def find_files(inputs):
                             left_out[p.resolve()] = (p, OTHER_WORKBOOK)
                     except Exception:           # one file that cannot be read never ends the search
                         left_out[p.resolve()] = (p, va_table.NOT_OPENED)
-            if session and found:
-                folders.clear()
-            elif session:
+            if session and not found:
                 found = [Path(root, va_table.TRIALS_FILE)]
             for p in found:
                 files.setdefault(p.resolve(), p)
@@ -131,15 +135,17 @@ def _read_test(path, number):
     trials, problem = va_table.read_trials(path)
     if (problem == va_table.NOT_VA or meta.get("session_kind") not in (None, "va")
             or VF_NAME.match(path.parent.name)):
-        return Test(number, path, None, None, None, problem, None, None)
+        return Test(number, path, None, None, None, problem, {}, None)
 
     match, row = va_table.score(path, trials, problem, meta, number)
     try:
         sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError:
         sha256 = None
+    rule_from = (2 if row["source"] == va_scoring.RESULT_FILE
+                 else 1 if va_table.recorded(meta, "config", "va_threshold_rule") in va_scoring.THRESHOLD_RULES else 0)
     return Test(number, path, sha256, match and match.group("user", "run", "date", "time"), trials, problem,
-                va_table.first_start(path), row)
+                va_table.start_times(path), row, rule_from)
 
 
 def read_test(path, number):
@@ -151,7 +157,7 @@ def read_test(path, number):
         problem = f"unexpected error: {type(e).__name__}"       # the message can hold a folder name
         ident = va_table.identity(path.parent.name)
         ident["session_id"] = ident["session_id"] or f"file_{number}"
-        return Test(number, path, None, None, None, problem, None,
+        return Test(number, path, None, None, None, problem, {},
                     va_table.not_scored(ident, problem, va_table.TRIALS_FILE))
 
 
@@ -166,6 +172,14 @@ def _same_trials(a, b):
     return bool(a.trials and b.trials) and va_table.same_trials(a.trials, b.trials)
 
 
+def _same_starts(a, b):
+    """Whether every trial started at the same time (Excel keeps whole seconds); None when one of
+    the files no longer has all its start times."""
+    if None in (*a.starts.values(), *b.starts.values()):
+        return None
+    return a.starts.keys() == b.starts.keys() and all(abs(a.starts[n] - b.starts[n]) <= 1 for n in a.starts)
+
+
 def _other_person(a, b):
     return va_table.differ([a.row, b.row], ("participant_code", "condition"))
 
@@ -174,13 +188,12 @@ def _compare(a, b):
     """(whether b is a copy of a, why neither of them can be scored or None).
 
     They are the same test when they have the same name (the hospital's number aside) or are the same
-    recording: the same bytes, or the same trials with trial 1 at the same time (Excel keeps whole
-    seconds). A copy then has the same trials, or no trial file at all."""
+    recording: the same bytes, or the same trials that all started at the same time. A copy then has
+    the same trials, or no trial file at all."""
     named = bool(a.name and b.name)
     same_name = named and a.name == b.name
     same_file = a.sha256 is not None and a.sha256 == b.sha256
-    same_start = None not in (a.start, b.start) and abs(a.start - b.start) <= 1
-    same_recording = _same_trials(a, b) and same_start or same_file and (
+    same_recording = _same_trials(a, b) and _same_starts(a, b) or same_file and (
         bool(a.trials) or not named)                    # equal files without trials: two tests can have them
     if not (same_name or same_recording):
         return False, None
@@ -196,8 +209,9 @@ def one_per_test(tests):
     """The tests that get a row, in time order. A copy points at the test it repeats; what cannot
     be told apart is refused."""
     kept = []
-    # Of two copies the one that says more stays: a name, a code, the gaze quality, the hospital's number.
-    for test in sorted(tests, key=lambda t: (t.problem == va_table.NO_FILE, not t.name,
+    # Of two copies the one that says how it was scored stays (the other shows the default rule), then
+    # the one that says more: a name, a code, the gaze quality, the hospital's number.
+    for test in sorted(tests, key=lambda t: (t.problem == va_table.NO_FILE, -t.rule_from, not t.name,
                                              -sum(map(bool, t.row.values())), -len(t.row["session_id"]), t.number)):
         for other in kept:
             copy, why = _compare(other, test)
@@ -214,8 +228,8 @@ def one_per_test(tests):
 
 def _possible_copies(test, kept):
     """The rows with the same trials when nothing says whether it is the same test: one of the two has
-    no name and one no readable start time."""
-    return [k for k in kept if k is not test and not (k.name and test.name) and None in (k.start, test.start)
+    no name and one lacks a start time."""
+    return [k for k in kept if k is not test and not (k.name and test.name) and _same_starts(k, test) is None
             and _same_trials(k, test) and not _other_person(k, test)]
 
 
@@ -256,7 +270,7 @@ def write_outputs(out, tests, kept, left_out):
             if maybe:
                 note += "; possible copy of row " + ", ".join(str(excel_row[k.number]) for k in maybe)
         lines.append({"file": t.number, "table_row": excel_row.get(t.number, ""), "note": note,
-                      "session_id": t.row["session_id"] if t.row else "", "path": t.path})
+                      "session_id": t.row["session_id"] if t.row else "", "path": t.shown_path})
     lines += [{"note": why, "path": path} for path, why in left_out]
     va_table.write_csv(local, lines, LOCAL_COLUMNS)
     return table, text, local
@@ -301,17 +315,21 @@ def main(argv=None):
         return 2
 
     status = Counter(t.row["status"] for t in kept)
-    missing = sum(t.problem == va_table.NO_FILE for t in tests)
-    print(f"{len(tests) - missing} trial files" + (f" and {missing} session folders without one" if missing else "")
+    n_files = sum(t.problem != va_table.NO_FILE for t in tests)
+    missing = sum(t.problem == va_table.NO_FILE for t in kept)
+    print(f"{n_files} trial files" + (f" and {missing} session folders without one" if missing else "")
           + f": {len(kept)} rows, {sum(t.copy_of is not None for t in tests)} copies, "
           f"{sum(t.row is None for t in tests)} not a VA test")
     print("  " + ", ".join(f"{status[name]} {name}" for name in va_table.STATUS_MEANINGS))
     print(f"  {sum(not t.row['participant_code'] for t in kept)} rows without a participant code")
+    possible = sum(bool(_possible_copies(t, kept)) for t in kept)
+    if possible:
+        print(f"  {possible} rows are a possible copy of another row: see the notes in the LOCAL file")
     for why, n in Counter(why for _, why in left_out).items():
         print(f"  left out: {n} {why}")
     for t in kept:
         if t.row["status"] == "not_scored":
-            print(f"NOT SCORED  {t.row['check']}: {t.path}")
+            print(f"NOT SCORED  {t.row['check']}: {t.shown_path}")
     for path in written:
         print(f"-> {path}")
     return 1 if status["not_scored"] else 0

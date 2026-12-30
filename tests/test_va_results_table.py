@@ -138,12 +138,35 @@ def test_the_output_never_goes_beside_a_named_file(tmp_path, capsys):
 
 
 # ---------- which files ----------
-def test_a_session_folder_is_not_searched_further(tmp_path):
+def test_a_session_folder_gives_one_row(tmp_path):
     path = session(tmp_path / "data")
-    write_table(path.parent / "copy" / "trial_events.csv", table(MEASURED))
+    save_meta(path, session_id=FOLDER)
+    save_result(path)
     write_table(path.parent / "trial_events_old.csv", table(MEASURED))
+    write_table(path.parent / "calib_profiles" / "webcam__points.csv", [["x", "y"], ["1", "2"]])
     _, rows, local, _ = run(tmp_path, tmp_path / "data")
     assert len(rows) == len(local) == 1
+
+
+@pytest.mark.parametrize("name", ["trial_events.csv", "trial_events (1).csv"])
+def test_the_files_of_one_session_do_not_hide_the_sessions_beside_them(tmp_path, name):
+    """They were downloaded into the folder that holds the other sessions."""
+    data = tmp_path / "data"
+    save_meta(write_table(data / name, table(MEASURED, start=1795010000.5)), session_id="VA_s03_sess1_20261118_123000")
+    session(data)
+    session(data / "012", name="VA_s02_sess1_20261119_090000", text=MEASURED, start=1795050000.5)
+    code, rows, local, _ = run(tmp_path, data)
+    assert (code, len(rows), len(local)) == (0, 3, 3)
+    assert {FOLDER, "VA_s02_sess1_20261119_090000"} < {r["session_id"] for r in rows}
+
+
+def test_a_session_inside_another_session_is_found(tmp_path):
+    outer = session(tmp_path / "data").parent
+    session(outer, name="VA_s02_sess1_20261119_090000", text=MEASURED, start=1795050000.5)
+    session(outer)                                                               # unpacked into itself
+    code, rows, local, _ = run(tmp_path, tmp_path / "data")
+    assert (code, [r["participant_code"] for r in rows]) == (0, ["s01", "s02"])
+    assert sorted(r["note"] for r in local) == ["copy of row 2", "floor", "measured"]
 
 
 def test_loose_files_are_found_by_name_or_by_columns(tmp_path, capsys):
@@ -212,7 +235,21 @@ def test_a_va_folder_without_its_trial_file_is_a_row(tmp_path, capsys):
         ("2026-01-19", "s03", "not_scored", "no trial_events.csv in the folder"),
         ("2026-01-20", "", "not_scored", "no trial_events.csv in the folder")]
     assert [r["note"] for r in local] == ["not_scored: no trial_events.csv in the folder"] * 2
-    assert "0 trial files and 2 session folders without one: 2 rows" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "0 trial files and 2 session folders without one: 2 rows" in out and "trial_events.csv:" not in out
+    assert {r["path"] for r in local} == {str(p) for p in data.iterdir()}         # the folder: there is no file
+
+
+def test_only_va_tests_count_as_folders_without_a_trial_file(tmp_path, capsys):
+    data = tmp_path / "data"
+    for name, kind in (("t01_9pt_20261118_090000", "webcam_calibration"), ("s01_c3_20261118_120000", "accuracy_test"),
+                       ("VF_s01_sess1_20261118_110000", "vf"), ("VA_s03_sess1_20261119_100000", "va")):
+        (data / name).mkdir(parents=True)
+        (data / name / "session_meta.json").write_text(json.dumps({"session_kind": kind}), encoding="utf-8")
+    code, rows, local, _ = run(tmp_path, data)
+    assert (code, [r["participant_code"] for r in rows]) == (1, ["s03"])
+    assert "0 trial files and 1 session folders without one: 1 rows, 0 copies, 3 not a VA test" in capsys.readouterr().out
+    assert {r["path"] for r in local} == {str(p) for p in data.iterdir()}
 
 
 def test_another_copy_has_the_trial_file(tmp_path):
@@ -372,6 +409,28 @@ def test_the_copy_that_tells_more_is_the_one_shown(tmp_path):
     assert [(r["participant_code"], r["sol_valid_pct"]) for r in rows] == [("s01", "66.6")]
 
 
+@pytest.mark.parametrize("name", ["(012)" + FOLDER, "012"])
+@pytest.mark.parametrize("saved", ["va_result.json", "session_meta.json"])
+def test_the_copy_that_says_how_it_was_scored_is_the_one_shown(tmp_path, saved, name):
+    """The other one has only its CSV and would show the default rule, 7.50."""
+    full = session(tmp_path / "a", text=MEASURED)
+    if saved == "va_result.json":
+        save_result(full, MEASURED, rule="highest_passed")
+    else:
+        save_meta(full, config={"va_threshold_rule": "highest_passed"})
+    quality(session(tmp_path / "b", name=name, text=MEASURED), 91.0)             # with more filled cells
+    for order in ("ab", "ba"):
+        code, rows, _, _ = run(tmp_path, *(tmp_path / d for d in order))
+        assert (code, [r["result_screen"] for r in rows]) == (0, ["Threshold: 8.00 cpd"])
+
+
+def test_a_saved_result_says_more_than_the_settings(tmp_path):
+    save_result(session(tmp_path / "a", text=MEASURED), MEASURED, rule="highest_passed")
+    settings = session(tmp_path / "b", name="(012)" + FOLDER, text=MEASURED)
+    save_meta(settings, config={"va_threshold_rule": "legacy_next_level"})
+    assert [r["result_screen"] for r in run(tmp_path, tmp_path / "b", tmp_path / "a")[1]] == ["Threshold: 8.00 cpd"]
+
+
 def test_one_name_with_different_trials_scores_neither(tmp_path):
     session(tmp_path / "a")
     session(tmp_path / "b", name="(012)" + FOLDER, text=MEASURED)
@@ -481,13 +540,34 @@ def test_equal_trials_at_another_time_are_another_test(tmp_path, seconds, n_rows
     assert (code, len(rows)) == (0, n_rows)
 
 
-def test_without_a_start_time_both_rows_stay_with_a_note(tmp_path):
+@pytest.mark.parametrize("names", [("012", "013"), (FOLDER, "VA_s02_sess1_20261118_100305")], ids=["loose", "named"])
+def test_copies_start_every_trial_at_the_same_time(tmp_path, names):
+    """Two PCs: the same outcomes, trial 1 within a second, but another pace."""
+    first, second = table("F2 F2 F2 F2"), table("F2 F2 F2 F2", start=START + 0.9)
+    second[-1][3] = str(float(second[-1][3]) + 1.5)
+    for name, rows in zip(names, (first, second)):
+        write_table(tmp_path / "data" / name / "trial_events.csv", rows)
+    code, rows, _, _ = run(tmp_path, tmp_path / "data")
+    assert (code, [r["status"] for r in rows]) == (0, ["floor", "floor"])
+
+
+def test_without_a_start_time_both_rows_stay_with_a_note(tmp_path, capsys):
     session(tmp_path / "data")
     excel_copy(tmp_path / "data" / "check.csv", table(EXAMPLE), start="1.8E+09")
     excel_copy(tmp_path / "data" / "other.csv", table(MEASURED), start="1.8E+09")
     code, rows, local, _ = run(tmp_path, tmp_path / "data")
     assert (code, [r["status"] for r in rows]) == (0, ["floor", "floor", "measured"])
     assert [r["note"] for r in local] == ["floor; possible copy of row 2", "measured", "floor; possible copy of row 3"]
+    assert "  2 rows are a possible copy of another row" in capsys.readouterr().out
+    one_gone = table(EXAMPLE)
+    one_gone[-1][3] = "1.8E+09"                                                  # one start time is enough
+    write_table(tmp_path / "data" / "check.csv", one_gone)
+    (tmp_path / "data" / "other.csv").unlink()
+    assert sum("possible copy" in r["note"] for r in run(tmp_path, tmp_path / "data")[2]) == 2
+    (tmp_path / "data" / "check.csv").unlink()
+    capsys.readouterr()
+    run(tmp_path, tmp_path / "data")
+    assert "possible" not in capsys.readouterr().out
 
 
 def test_another_participant_is_no_possible_copy(tmp_path):

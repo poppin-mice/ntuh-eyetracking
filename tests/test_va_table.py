@@ -354,13 +354,14 @@ def test_only_trial_events_csv_itself_owns_the_files_beside_it(tmp_path):
     assert va_table.beside(loose, "sol_quality_metrics.json") == {}
 
 
-def test_the_start_time_of_a_file_without_a_name(tmp_path):
-    assert va_table.first_start(session(tmp_path)) == START
+def test_the_start_times_of_a_file(tmp_path):
+    assert va_table.start_times(session(tmp_path, "P2 P4 F6")) == {1: START, 2: START + 10, 3: START + 20}
     assert va_table.clock(START) == {"test_date": "2026-11-18", "test_time": "10:03:05"}
     assert va_table.clock(None) == {}
     for start in ("1.8E+09", "1790000000", ""):                 # rounded by Excel: not a time any more
         path = write_table(tmp_path / "x.csv", _with(1, "start_timestamp", start))
-        assert va_table.first_start(path) is None
+        times = va_table.start_times(path)
+        assert times[1] is None and None not in [times[n] for n in times if n != 1]
 
 
 # ---------- writing ----------

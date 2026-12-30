@@ -467,7 +467,7 @@ One table with one row per VA test, to open in Excel. It is made from the sessio
 python tools/va_results_table.py <folder|file>... --out <folder>
 ```
 
-A folder is searched for session folders (named after a test, or holding a `session_meta.json`) and loose trial files, which can lie side by side. A session folder without its `trial_events.csv` (tests of January 2026, before that file existed) gives a `not_scored` row. The inputs are only read and videos are never opened; `--out` must be outside the inputs and not the folder of a file named on the command line. Each run writes three files:
+A folder is searched for session folders (named after a test, or holding a `session_meta.json`) and loose trial files, which can lie side by side; every subfolder is searched, also one of a session. Of a session folder only its `trial_events.csv` counts, not another trial file beside it. A session folder without its `trial_events.csv` (tests of January 2026, before that file existed) gives a `not_scored` row. The inputs are only read and videos are never opened; `--out` must be outside the inputs and not the folder of a file named on the command line. Each run writes three files:
 
 | File | Content |
 |------|---------|
@@ -510,7 +510,7 @@ A folder is searched for session folders (named after a test, or holding a `sess
 
 **What makes a file `not_scored`:** it is missing; it is an Excel workbook; it is no `trial_events` file; it has no trials; a cell cannot be read; a trial number is missing or repeated; the levels are not exactly the ones the staircase shows after these outcomes; or a catch trial is not above 20 cpd. The levels find a trial that raised an exception (it moved the staircase but left no row) and a catch trial without its label. A `va_result.json` beside the trials must hold the same trials and the same values as the trials give; when it does not, neither is believed.
 
-**The same test twice** gives one row: the same folder name (with or without the hospital's number) with the same trials, or, whatever the names, the same bytes or the same trials with trial 1 at the same time (within 1 s, because Excel keeps whole seconds). When Excel has destroyed the start times of a file without a test name, both rows stay and the LOCAL file says `possible copy of row ...`. The same name with different trials, or the same trials under two different tests, participants or conditions, leaves both `not_scored`; so does a copy of a session whose own files contradict each other. VF and accuracy tests give no row.
+**The same test twice** gives one row: the same folder name (with or without the hospital's number) with the same trials, or, whatever the names, the same bytes or the same trials that all started at the same time (each within 1 s, because Excel keeps whole seconds). The copy that says how the test was scored is the one shown: first one with a `va_result.json`, then one with the rule in its `session_meta.json`, then the one that fills more columns. When Excel has destroyed a start time of either file and one has no test name, both rows stay, the LOCAL file says `possible copy of row ...` and the console how many rows that are. The same name with different trials, or the same trials under two different tests, participants or conditions, leaves both `not_scored`; so does a copy of a session whose own files contradict each other. VF and accuracy tests give no row.
 
 The table uses the recorded PASS / FAIL. It cannot judge the pass rule of the version that recorded the test (it changed in 1.10.0).
 

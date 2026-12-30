@@ -104,7 +104,8 @@ def _codes(user):
     return found.get("subject_code") or "", found.get("condition_code") or ""
 
 
-def _recorded(meta, block, key):
+def recorded(meta, block, key):
+    """The text of one setting in a session_meta.json; "" when it does not say."""
     block = (meta or {}).get(block)
     return str(block.get(key) or "") if isinstance(block, dict) else ""
 
@@ -121,9 +122,9 @@ def identity(name, meta=None):
         out.update(test_date=f"{d[:4]}-{d[4:6]}-{d[6:]}", test_time=f"{t[:2]}:{t[2:4]}:{t[4:]}", run=m["run"],
                    session_id=(f"({m['number']})" if m["number"] else "")
                    + f"VA_{m['user'] if code else '[not-a-code]'}_sess{m['run']}_{d}_{t}")
-    recorded = _recorded(meta, "condition", "condition_code")
-    out["participant_code"] = _codes(_recorded(meta, "subject", "subject_code"))[0] or code
-    out["condition"] = recorded if re.fullmatch("C[1-5]", recorded) else condition
+    said = recorded(meta, "condition", "condition_code")
+    out["participant_code"] = _codes(recorded(meta, "subject", "subject_code"))[0] or code
+    out["condition"] = said if re.fullmatch("C[1-5]", said) else condition
     return out
 
 
@@ -303,17 +304,17 @@ def facts(path):
     return {"judged_by": judged_by, "sol_valid_pct": valid}
 
 
-def first_start(path):
-    """The start of trial 1 in seconds since 1970; None when the file no longer has it."""
+def start_times(path):
+    """{trial number: its start in seconds since 1970, or None when the file no longer has it}."""
+    times = {}
     for r in read_rows(path)[0] or []:
         start = r.get("start_timestamp", "")
-        if _number(r.get("trial_number")) == 1 and _EPOCH.fullmatch(start):
-            return float(start)
-    return None
+        times[_number(r.get("trial_number"))] = float(start) if _EPOCH.fullmatch(start) else None
+    return times
 
 
 def clock(start):
-    """test_date and test_time of a first_start()."""
+    """test_date and test_time of the start of trial 1."""
     if start is None:
         return {}
     at = datetime.fromtimestamp(start, _TAIWAN)
@@ -348,7 +349,7 @@ def _scored(path, trials, problem, meta, ident):
     problem = problem or path_problem(trials)
     if problem:
         return not_scored(ident, problem, TRIALS_FILE)
-    rule, conversion = (saved.get(key) or _recorded(meta, "config", "va_" + key)
+    rule, conversion = (saved.get(key) or recorded(meta, "config", "va_" + key)
                         for key in ("threshold_rule", "conversion"))
     result = va_scoring.build_result(trials, rule, conversion, get_version("VA_center_opt"))
     if saved and any(saved.get(key) != result[key] for key in _SHOWN):
@@ -367,7 +368,7 @@ def score(path, trials, problem, meta, number=0):
     match = next(filter(None, map(SESSION_NAME.fullmatch, names)), None)
     ident = identity(match[0] if match else "", meta)
     if not match:
-        ident.update(session_id=f"file_{number}", **clock(first_start(path)))
+        ident.update(session_id=f"file_{number}", **clock(start_times(path).get(1)))
     if differ([ident] + [identity(n) for n in names], ("participant_code", "condition")):
         return match, not_scored(ident, NAMES_DIFFER, TRIALS_FILE)
     return match, _scored(path, trials, problem, meta, ident)
