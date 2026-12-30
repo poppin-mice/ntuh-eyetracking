@@ -477,6 +477,7 @@ class _NullBundle:
     def profile(self, *a, **k): pass
     def profile_written(self, *a, **k): pass
     def write_json(self, *a, **k): pass
+    def write_csv(self, *a, **k): return False
     def crash(self, *a, **k): pass
     def finish(self, *a, **k): pass
 
@@ -546,6 +547,19 @@ class SessionBundle:
                 json.dump(data, f, ensure_ascii=False, indent=2)
         except Exception as e:
             print(f"[SessionBundle] could not write {name}: {e}")
+
+    def write_csv(self, name, columns, rows):
+        """A table of the session for Excel (va_result.csv): UTF-8 with BOM. A failure is printed,
+        never raised, and gives False."""
+        try:
+            with open(self.folder / name, "w", newline="", encoding="utf-8-sig") as f:
+                writer = csv.writer(f)
+                writer.writerow(columns)
+                writer.writerows(rows)
+            return True
+        except Exception as e:
+            print(f"[SessionBundle] could not write {name}: {e}")
+            return False
 
     # -- calibration profiles --
     def _hash_and_copy(self, path, dest):

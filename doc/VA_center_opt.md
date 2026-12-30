@@ -342,6 +342,7 @@ Each session creates a timestamped folder:
 
 ```
 VA_output/
+  VA_results_all_tests.csv                    - One row per VA test, for Excel (since 1.20.0)
   VA_{User Name}_sess{run}_{date}_{time}/     - run = Run (第幾次); always sess1 before 1.13.0
     webcam_gaze_data.csv        - Webcam gaze coordinates per frame
     sol_gaze_data.csv           - Sol gaze coordinates per frame
@@ -357,6 +358,7 @@ VA_output/
     trial_events.csv            - Per-trial start/end, CPD, side, result, trial_type (normal/catch)
     trial_quality.csv           - Per-trial quality of the gaze the pass rule saw (since 1.10.0)
     va_result.json              - The result: threshold by every rule, reversals, stop reason (since 1.8.0)
+    va_result.csv               - The test's row of the VA result table, for Excel (since 1.20.0)
     session_meta.json           - Program version, settings, identity, start/end, status (since 1.7.0)
     events.csv                  - Operator and program events (since 1.7.0)
     console.log                 - What the program printed during the session (since 1.7.0)
@@ -366,7 +368,7 @@ VA_output/
     review_labels.json          - Created later by replayer (review labels)
 ```
 
-A VF session folder holds `vf_result.json` instead of `va_result.json`.
+A VF session folder holds `vf_result.json` instead of `va_result.json` and no `va_result.csv`.
 
 > **Session record (since 1.7.0).** `session_meta.json`, `events.csv` and `console.log` are written
 > into every VA, VF and accuracy-test folder; [session_bundle.md](session_bundle.md) describes them.
@@ -461,7 +463,22 @@ Special cases, the same for every rule:
 
 ### VA result table
 
-One table with one row per VA test, to open in Excel. It is made from the session folders of any version, or from loose trial files, also ones that were saved again by Excel:
+One table with one row per VA test, to open in Excel (UTF-8 with BOM, comma, ASCII content).
+
+**Written by the test (since 1.20.0).** Every VA test, also one stopped with Q, but not practice mode, writes:
+
+| File | Content |
+|------|---------|
+| `va_result.csv`, in the session folder | The header and the row of this test |
+| `VA_output/VA_results_all_tests.csv` | The rows of all tests. At the end of each test, every session folder with a `va_result.csv` that is not in the table is added at the bottom |
+
+- The table is only appended to: notes and extra columns on the right stay. Do not delete or move the columns of the program, and do not delete a row (it is added again while its folder is in `VA_output/`; mark it instead).
+- While Excel has the table open it cannot be written: the result screen says `Result table not updated - close VA_results_all_tests.csv`, and the next test adds the missing rows. A test stopped with Q has no result screen; the console and `events.csv` (`va_table_not_updated`) record it.
+- A table whose first columns are not the ones of this version (moved, or saved in another format) is left as it is: the result screen says `Result table not updated - see the console`. Rename it and the next test makes a new one from the session folders.
+- The row is the one the tool below gives for the same folder, with `source` = `test`. So a test in which a trial raised an exception is `not_scored` (its `va_result.json` has a trial that `trial_events.csv` has not).
+- Tests run before 1.20.0 are not added by the program. Use the tool for them.
+
+**From recorded tests.** The tool makes the table from the session folders of any version, or from loose trial files, also ones that were saved again by Excel:
 
 ```
 python tools/va_results_table.py <folder|file>... --out <folder>
@@ -471,7 +488,7 @@ A folder is searched for session folders (named after a test, or holding a `sess
 
 | File | Content |
 |------|---------|
-| `VA_results_<date>_<time>.csv` | The table. UTF-8 with BOM, comma, ASCII content |
+| `VA_results_<date>_<time>.csv` | The table |
 | `VA_results_<date>_<time>_README.txt` | What the columns and values mean, in Traditional Chinese, to send with the table |
 | `VA_results_<date>_<time>_LOCAL_paths.csv` | Which file gave which row (`table_row` as Excel numbers it), the copies, and what was left out. **It holds folder names, which can be personal names: never send it** |
 
@@ -492,7 +509,7 @@ A folder is searched for session folders (named after a test, or holding a `sess
 | `n_trials`, `n_catch_trials` | Normal trials; catch trials (never scored) | 9, 3 |
 | `catch_passed` | Catch trials with a PASS: the grating was invisible, so each one is a pass without seeing. Empty without catch trials | 0 |
 | `trials` | Every trial in order, level and P / F; `cP` / `cF` is a catch trial | 2P 4P cF cF cF 6P 8F 6P 8F 6F 4F 2F |
-| `source` | `va_result.json` (saved by the app, and equal to what the trials give) or `trial_events.csv` (computed again from the trials) | trial_events.csv |
+| `source` | `test` (written by the test itself), `va_result.json` (saved by the app, and equal to what the trials give) or `trial_events.csv` (computed again from the trials) | trial_events.csv |
 | `scored_by_version` | VA_center_opt version of the scoring code | 1.19.2 |
 | `check` | `ok`, or why the row has no values | ok |
 | `notice` | `PROVISIONAL - not for clinical use`, in every row | |

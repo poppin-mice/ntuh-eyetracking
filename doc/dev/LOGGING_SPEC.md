@@ -95,6 +95,7 @@ Files per session folder (✓ = required in v0.1, ○ = optional/tiered):
 | `calib_points.csv` | – | ✓ | – | §4.6 |
 | `calib_profile_snapshot.json` | ✓ (if loaded) | ✓ | ✓ (if loaded) | byte copy of the profile used/created |
 | `trial_events.csv` | ✓ | ✓ | ✓ (exists) | compat shim so the current replayer timeline works (§7) |
+| `va_result.csv` | – | – | ✓ (VA, 1.20.0) | the test's row of the VA result table (`doc/VA_center_opt.md`); also appended to `VA_output/VA_results_all_tests.csv` |
 | `accuracy_report.json`, `accuracy_data.csv`, PNGs | ✓ | – | – | keep writing (back-compat); `meta` gains `session_id` |
 | `sol_video.mp4` + `sol_video_timestamp.csv` | ○ Tier 2 | ○ Tier 2 | ✓ (exists) | §5 |
 | `webcam_video.mp4` + `webcam_video_timestamp.csv` + `webcam_gaze_data.csv` | ○ Tier 2 | ○ Tier 2 | ✓ (exists) | same writer as VA (`recorder.py`) |

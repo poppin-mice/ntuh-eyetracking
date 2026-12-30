@@ -4,24 +4,32 @@
 
 This module makes the row, reads trial_events.csv (also one saved again by Excel) and refuses a
 file it cannot trust: such a test is "not_scored" with a reason, never guessed. The values are
-those of ntuh.vavf.va_scoring; nothing is scored here. The name typed for a test leaves this module
-only when it is a participant code. No pygame; files are only read, except by write_csv().
+those of ntuh.vavf.va_scoring; nothing is scored here. The VA test (record()) and
+tools/va_results_table.py both make their rows with score(). The name typed for a test leaves this
+module only when it is a participant code. No pygame; files are only read, except by write_csv() and
+by record() / update_table(), which add the app's va_result.csv and VA_results_all_tests.csv.
 """
 import codecs
 import csv
+import io
 import json
 import math
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from ntuh.recording.session_bundle import parse_identity
+from ntuh.recording.session_bundle import META_FILE, parse_identity
 from ntuh.vavf import va_scoring
 from ntuh.vavf.stimuli import Staircase
 from ntuh.version import get_version
 
 TRIALS_FILE = "trial_events.csv"
 QUALITY_FILE = "sol_quality_metrics.json"
+ROW_FILE = "va_result.csv"                      # one test, in its session folder
+TABLE_FILE = "VA_results_all_tests.csv"         # every test, beside the session folders
+# The extra line of the result screen when the row did not reach the table.
+TABLE_OPEN = f"Result table not updated - close {TABLE_FILE}"
+TABLE_NOT_UPDATED = "Result table not updated - see the console"
 
 # Every column and what it says, in the words of the README for the hospital team.
 COLUMN_MEANINGS = {
@@ -375,12 +383,102 @@ def score(path, trials, problem, meta, number=0):
 
 
 # ---------- writing ----------
+def _cells(r, columns):
+    """The cells of a row; a text that Excel would run as a formula gets a leading '."""
+    cells = [str(r.get(c, "")) for c in columns]
+    return ["'" + c if c.startswith(("=", "+", "-", "@")) else c for c in cells]
+
+
 def write_csv(path, rows, columns=COLUMNS):
-    """A CSV that a double-click opens correctly in Excel (UTF-8 with BOM, comma, CRLF). A text that
-    Excel would run as a formula gets a leading '."""
+    """A CSV that a double-click opens correctly in Excel (UTF-8 with BOM, comma, CRLF), no cell of
+    it a formula."""
     with open(path, "w", newline="", encoding="utf-8-sig", errors="backslashreplace") as f:
         writer = csv.writer(f)
         writer.writerow(columns)
-        for r in rows:
-            cells = [str(r.get(c, "")) for c in columns]
-            writer.writerow(["'" + c if c.startswith(("=", "+", "-", "@")) else c for c in cells])
+        writer.writerows(_cells(r, columns) for r in rows)
+
+
+# ---------- the app: one test ----------
+def _saved_row(path):
+    """The row in a va_result.csv; ValueError when the file is not one whole row."""
+    text = _decode(path.read_bytes(), "replace")
+    rows = list(csv.DictReader(io.StringIO(text, newline="")))
+    if (len(rows) != 1 or not text.endswith(("\r", "\n")) or None in rows[0] or None in rows[0].values()
+            or not rows[0].get("session_id")):
+        raise ValueError("not one whole row")
+    return rows[0]
+
+
+def update_table(root):
+    """Add to root/VA_results_all_tests.csv the row of every session folder under root that it does
+    not have yet. It only appends: what a person wrote in the table stays. None when done, else why
+    the table was left as it is (TABLE_OPEN when it may not be written to)."""
+    table = Path(root) / TABLE_FILE
+    try:
+        try:
+            old = table.read_bytes()
+        except FileNotFoundError:
+            old = b""
+        have = set()
+        if old:
+            lines = csv.reader(io.StringIO(_decode(old, "replace"), newline=""))
+            header = next(lines, [])
+            if old.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) or header[:len(COLUMNS)] != list(COLUMNS):
+                return (f"{TABLE_FILE} has other columns or another format than this version writes; "
+                        "rename it and a new one is made")
+            at = COLUMNS.index("session_id")
+            have = {r[at] for r in lines if len(r) > at}
+
+        found = []
+        for path in Path(root).glob(f"*/{ROW_FILE}"):
+            try:
+                found.append(_saved_row(path))
+            except (OSError, ValueError, csv.Error) as e:       # one damaged file never stops the others
+                print(f"[VA table] skipped {path.parent.name}/{ROW_FILE}: {e}")
+        new = []
+        for r in sorted(found, key=lambda r: [r.get(c, "") for c in ("test_date", "test_time", "session_id")]):
+            if r["session_id"] not in have:
+                have.add(r["session_id"])
+                new.append(r)
+        if not new:
+            return None
+
+        out = io.StringIO(newline="")
+        writer = csv.writer(out)
+        if not old:
+            writer.writerow(COLUMNS)
+        writer.writerows(_cells(r, COLUMNS) for r in new)
+        data = out.getvalue().encode("utf-8")
+        if not old:
+            data = codecs.BOM_UTF8 + data
+        elif not old.endswith((b"\r", b"\n")):
+            data = b"\r\n" + data
+        with open(table, "ab") as f:
+            f.write(data)
+    except PermissionError:                     # Excel holds the file it has open
+        return TABLE_OPEN
+    except (OSError, csv.Error) as e:
+        return f"{type(e).__name__}: {e}"
+    return None
+
+
+def record(bundle):
+    """Called by the VA test once va_result.json is written: va_result.csv in the session folder and
+    its row in the table beside that folder. None, or the line for the result screen. Practice mode
+    (no folder) writes nothing. It never raises: the table must not cost a test or its recording."""
+    try:
+        if bundle.folder is None:
+            return None
+        path = bundle.folder / TRIALS_FILE
+        _, out = score(path, *read_trials(path), beside(path, META_FILE))
+        out["source"] = "test"
+        if not bundle.write_csv(ROW_FILE, COLUMNS, [_cells(out, COLUMNS)]):     # it has said why
+            bundle.event("va_table_not_updated", reason=f"{ROW_FILE} could not be written")
+        reason = update_table(bundle.folder.parent)
+    except Exception as e:
+        reason = f"{type(e).__name__}: {e}"
+    if reason is None:
+        return None
+    print(f"[VA table] not updated: {reason}")
+    bundle.event("va_table_not_updated", reason=reason)
+    return TABLE_OPEN if reason == TABLE_OPEN else TABLE_NOT_UPDATED

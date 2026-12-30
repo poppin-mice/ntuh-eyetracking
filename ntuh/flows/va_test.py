@@ -30,7 +30,7 @@ from ntuh.vavf.stimuli import (
     CATCH_CYCLES_PER_PX, DO_BLUR, CatchScheduler, Staircase, catch_trial_cpd,
     generate_grating_oriented_patch, prepare_patch_grid,
 )
-from ntuh.vavf import va_scoring
+from ntuh.vavf import va_scoring, va_table
 from ntuh.version import get_version
 from ntuh.tracking.sol_quality import (
     DashboardState, SolQualityTracker, build_summary_lines, build_quality_summary,
@@ -403,12 +403,13 @@ def run_test(cfg, sol_context=None):
     trial_log = []
 
     def save_va_result():
-        """Score the run so far and write va_result.json into the session folder (practice mode
-        has none). Returns the result, which is also what the result screen shows."""
+        """Score the run so far and write va_result.json, then the row of the result table, into the
+        session folder (practice mode has none). Returns the result, which is also what the result
+        screen shows, and that screen's line when the table of all tests was not updated."""
         result = va_scoring.build_result(trial_log, cfg.get('va_threshold_rule'),
                                          cfg.get('va_conversion'), get_version("VA_center_opt"))
         bundle.write_json(va_scoring.RESULT_FILE, result)
-        return result
+        return result, va_table.record(bundle)     # never raises
 
     # --- Catch trials (negative-sample collection; OFF by default) ---
     # A catch trial renders the target at a frequency nobody can resolve, so the subject has
@@ -1317,7 +1318,7 @@ def run_test(cfg, sol_context=None):
     # Final result: the threshold the subject actually reached, by the configured rule
     # (ntuh/vavf/va_scoring.py), not the level the staircase would have shown next. Saved before
     # the result screen, which can stay open for a long time.
-    result = save_va_result()
+    result, table_line = save_va_result()
     result_text = va_scoring.result_lines(result)
     print("[VA Result] " + " | ".join(result_text))
 
@@ -1332,7 +1333,7 @@ def run_test(cfg, sol_context=None):
 
     win.fill(to_rgb_tuple(cfg['bg_color']))
     y = H // 3 - 50
-    for line in result_text + ["Press Q to Exit"]:
+    for line in result_text + ([table_line] if table_line else []) + ["Press Q to Exit"]:
         if line == result_text[0]:
             font, color = result_font, (255, 255, 255)
         elif line.startswith("Decimal VA"):
