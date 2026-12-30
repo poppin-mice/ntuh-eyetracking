@@ -406,8 +406,8 @@ def _test_of(name):
 
 
 def _saved_row(path):
-    """The row in the va_result.csv of a session folder; ValueError when the file is not one whole
-    row, or is the row of another folder."""
+    """The row in the va_result.csv of a session folder, with the session_id of that folder;
+    ValueError when the file is not one whole row, or is the row of another folder."""
     text = _decode(path.read_bytes(), "replace")
     rows = list(csv.DictReader(io.StringIO(text, newline="")))
     if (len(rows) != 1 or not text.endswith(("\r", "\n")) or None in rows[0] or None in rows[0].values()
@@ -418,7 +418,7 @@ def _saved_row(path):
     if (not _test_of(folder) or _test_of(rows[0]["session_id"]) != _test_of(folder)
             or rows[0].get("participant_code") != ident["participant_code"]):
         raise ValueError("not the row of this folder")
-    return rows[0]
+    return {**rows[0], "session_id": ident["session_id"]}
 
 
 def update_table(root, own=None):
@@ -439,8 +439,11 @@ def update_table(root, own=None):
             if old.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) or header[:len(COLUMNS)] != list(COLUMNS):
                 return (f"{TABLE_FILE} has other columns or another format than this version writes; "
                         "rename it and a new one is made")
+            rows = list(lines)
+            if rows and not old.endswith((b"\r", b"\n")) and len(rows[-1]) < len(COLUMNS):
+                raise csv.Error("its last row is not whole")
             at = COLUMNS.index("session_id")
-            have = {_test_of(r[at]) for r in lines if len(r) > at} - {""}
+            have = {_test_of(r[at]) for r in rows if len(r) > at} - {""}
 
         new = []
         if own and _test_of(own["session_id"]) not in have:
@@ -453,7 +456,11 @@ def update_table(root, own=None):
                 new.append(_saved_row(path))
                 have.add(_test_of(path.parent.name))
             except (OSError, ValueError, csv.Error) as e:       # one damaged file never stops the others
-                print(f"[VA table] skipped {path.parent.name}/{ROW_FILE}: {e}")
+                # This goes into the console.log of another participant's test: no typed name, and an
+                # OSError has the path in its text.
+                folder = identity(path.parent.name)["session_id"] or "a folder without a VA test name"
+                why = type(e).__name__ if isinstance(e, OSError) else e
+                print(f"[VA table] skipped {folder}: {ROW_FILE}: {why}")
         if not new:
             return None
         new.sort(key=lambda r: [r.get(c, "") for c in ("test_date", "test_time", "session_id")])
@@ -472,10 +479,10 @@ def update_table(root, own=None):
             f.write(data)
     except PermissionError:                     # Excel holds the file it has open
         return TABLE_OPEN
-    except csv.Error as e:                      # a row added after an unfinished cell could not be read
+    except csv.Error as e:                      # a row added after an unfinished one could not be read
         return f"{TABLE_FILE} is damaged ({e}); repair it, or rename it and a new one is made"
-    except OSError as e:
-        return f"{type(e).__name__}: {e}"
+    except OSError as e:                        # its text can have the path of another test's folder
+        return f"{type(e).__name__}: {e.strerror}"
     return None
 
 
@@ -488,12 +495,16 @@ def record(bundle):
         if bundle.folder is None:
             return None
         path = bundle.folder / TRIALS_FILE
-        _, out = score(path, *read_trials(path), beside(path, META_FILE))
-        out["source"] = "test"
-        saved = bundle.write_csv(ROW_FILE, COLUMNS, [_cells(out, COLUMNS)])
-        if not saved:                           # it has said why; the row still goes into the table
-            bundle.event("va_table_not_updated", reason=f"{ROW_FILE} could not be written")
-        reason = update_table(bundle.folder.parent, out)
+        trials, problem = read_trials(path)
+        if problem == NOT_OPENED:               # no row at all: the tool can still score this test later
+            reason = f"{TRIALS_FILE}: {NOT_OPENED}"
+        else:
+            _, out = score(path, trials, problem, beside(path, META_FILE))
+            out["source"] = "test"
+            saved = bundle.write_csv(ROW_FILE, COLUMNS, [_cells(out, COLUMNS)])
+            if not saved:                       # it has said why; the row still goes into the table
+                bundle.event("va_table_not_updated", reason=f"{ROW_FILE} could not be written")
+            reason = update_table(bundle.folder.parent, out)
     except Exception as e:
         reason = f"{type(e).__name__}: {e}"
     if reason is None:

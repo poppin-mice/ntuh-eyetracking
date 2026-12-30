@@ -509,6 +509,42 @@ def test_a_row_that_does_not_belong_to_its_folder_never_gets_in(bundle_app, caps
     assert capsys.readouterr().out.count("[VA table] skipped") == 4
 
 
+def test_the_console_never_shows_the_name_of_another_folder(bundle_app, monkeypatch, capsys):
+    """These lines go into the console.log of the test that just ended."""
+    root = bundle_app / "VA_output"
+    for name in ("Testname", "VA_Testname_sess4_20261118_120000", "VA_s02_sess1_20261118_120000"):
+        (root / name / va_table.ROW_FILE).mkdir(parents=True)            # opening it fails, with its path in the error
+    (root / "Testname 2").mkdir()
+    (root / "Testname 2" / va_table.ROW_FILE).write_bytes(b"cut")
+    assert va_table.record(app_session(bundle_app)) is None
+    out = capsys.readouterr().out
+    assert "Testname" not in out and out.count("[VA table] skipped") == 4
+    assert out.count("skipped a folder without a VA test name") == 2
+    assert "VA_[not-a-code]_sess4_20261118_120000" in out and "VA_s02_sess1_20261118_120000" in out
+
+    def full(file, mode="r", *args, **kwargs):
+        if "a" in mode:
+            raise OSError(28, "No space left on device", str(root / "Testname"))
+        return open(file, mode, *args, **kwargs)
+    monkeypatch.setattr(va_table, "open", full, raising=False)
+    bundle = app_session(bundle_app, SECOND)
+    assert va_table.record(bundle) == va_table.TABLE_NOT_UPDATED
+    out = capsys.readouterr().out + events(bundle)[0]["detail_json"]
+    assert out.count("No space left on device") == 2 and "Testname" not in out
+
+
+def test_the_id_in_the_table_is_that_of_the_folder(bundle_app):
+    """Not the text of the file, which a person can have changed."""
+    root, name = bundle_app / "VA_output", "VA_Testname_sess1_20261118_100305"
+    bundle = app_session(bundle_app, name, user_name="Testname")
+    va_table.record(bundle)
+    path = bundle.folder / va_table.ROW_FILE
+    path.write_bytes(path.read_bytes().replace(b"[not-a-code]", b"Testname"))
+    (root / va_table.TABLE_FILE).unlink()
+    assert va_table.update_table(root) is None
+    assert ids(bundle_app) == ["VA_[not-a-code]_sess1_20261118_100305"]
+
+
 def test_the_code_of_the_session_record_belongs_to_the_folder(bundle_app, monkeypatch):
     """A User Name that is no code, with the code from the start screen; the table was open."""
     name = "VA_Testname_sess1_20261118_100305"
@@ -604,6 +640,39 @@ def test_a_damaged_table_is_left_alone(bundle_app, capsys):
     (root / va_table.TABLE_FILE).rename(root / "old.csv")
     assert va_table.record(app_session(bundle_app, SECOND)) is None
     assert ids(bundle_app) == [FOLDER, SECOND]
+
+
+def test_a_half_written_last_row_is_a_damaged_table(bundle_app, capsys):
+    """The power went off while the row was written. A short row of a person is a note, and fine."""
+    root = bundle_app / "VA_output"
+    va_table.record(app_session(bundle_app))
+    whole = (root / va_table.TABLE_FILE).read_bytes()
+    half = whole + b"2026-11-18,10:15:00,s01,C3,2,Sol,,floor"
+    (root / va_table.TABLE_FILE).write_bytes(half)
+    bundle = app_session(bundle_app, SECOND)
+    assert va_table.record(bundle) == va_table.TABLE_NOT_UPDATED
+    assert (root / va_table.TABLE_FILE).read_bytes() == half
+    assert "damaged" in capsys.readouterr().out and "damaged" in events(bundle)[0]["detail_json"]
+    header, row = whole.splitlines(keepends=True)
+    for fine in (whole + b"a note,of mine\r\n", header + b"a note\r\n" + row.rstrip(b"\r\n"), header.rstrip(b"\r\n")):
+        (root / va_table.TABLE_FILE).write_bytes(fine)
+        assert va_table.update_table(root) is None
+        assert (root / va_table.TABLE_FILE).read_bytes().startswith(fine)
+        assert [i for i in ids(bundle_app) if i] == [FOLDER, SECOND]
+
+
+def test_a_trial_file_that_cannot_be_opened_gives_no_row(bundle_app, capsys):
+    """Something holds it at the end of the test. The batch tool can still score it later."""
+    root = bundle_app / "VA_output"
+    bundle = app_session(bundle_app, rows=False)
+    (bundle.folder / "trial_events.csv").mkdir()
+    assert va_table.record(bundle) == va_table.TABLE_NOT_UPDATED
+    assert not (bundle.folder / va_table.ROW_FILE).exists() and not (root / va_table.TABLE_FILE).exists()
+    assert "trial_events.csv" in capsys.readouterr().out
+    assert ["trial_events.csv" in e["detail_json"] for e in events(bundle)] == [True]
+    (bundle.folder / "trial_events.csv").rmdir()
+    path = write_table(bundle.folder / "trial_events.csv", table(EXAMPLE))
+    assert tool.read_test(path, 1).row["status"] == "floor"
 
 
 def test_a_damaged_row_file_does_not_block_the_others(bundle_app, capsys):
