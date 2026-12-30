@@ -470,11 +470,12 @@ One table with one row per VA test, to open in Excel (UTF-8 with BOM, comma, ASC
 | File | Content |
 |------|---------|
 | `va_result.csv`, in the session folder | The header and the row of this test |
-| `VA_output/VA_results_all_tests.csv` | The rows of all tests. At the end of each test, every session folder with a `va_result.csv` that is not in the table is added at the bottom |
+| `VA_output/VA_results_all_tests.csv` | The rows of all tests. At the end of each test, once the recording is saved, its row is added at the bottom, with the `va_result.csv` of every other session folder whose test is not in the table |
 
 - The table is only appended to: notes and extra columns on the right stay. Do not delete or move the columns of the program, and do not delete a row (it is added again while its folder is in `VA_output/`; mark it instead).
 - While Excel has the table open it cannot be written: the result screen says `Result table not updated - close VA_results_all_tests.csv`, and the next test adds the missing rows. A test stopped with Q has no result screen; the console and `events.csv` (`va_table_not_updated`) record it.
-- A table whose first columns are not the ones of this version (moved, or saved in another format) is left as it is: the result screen says `Result table not updated - see the console`. Rename it and the next test makes a new one from the session folders.
+- A table whose first columns are not the ones of this version (moved, or saved in another format), or that is damaged (a cell with an unfinished quotation mark), is left as it is: the result screen says `Result table not updated - see the console`. Rename it and the next test makes a new one from the session folders. The same line is shown when the row could be saved neither in the session folder nor in the table.
+- A session folder is known by its name, with or without the hospital's number in front. A `va_result.csv` that belongs to another folder (another `session_id` or participant code), or in a folder that is not named after a VA test, is skipped with a line in the console.
 - The row is the one the tool below gives for the same folder, with `source` = `test`. So a test in which a trial raised an exception is `not_scored` (its `va_result.json` has a trial that `trial_events.csv` has not).
 - Tests run before 1.20.0 are not added by the program. Use the tool for them.
 

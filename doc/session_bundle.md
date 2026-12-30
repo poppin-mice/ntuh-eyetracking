@@ -38,7 +38,7 @@ folder; it was removed in 1.15.0 (tracker REQ-0034). Which flow writes which fil
 | `*_crash_log.txt` | only after an exception | Copies of the crash logs the app writes to the program folder (before 1.13.0: its working folder) |
 | `va_result.json`, `vf_result.json` | VA (*1.8.0*) / VF (*1.9.0*) | The final result, as the result screen shows it |
 | `calib_profile_snapshot.json` | *1.9.0* | Byte copy of the Sol offset profile the test applied (only if one was loaded), or of the profile a calibration run saved |
-| `va_result.csv` | VA (*1.20.0*) | The test's row of the [VA result table](VA_center_opt.md#va-result-table). A copy of what `va_result.json` and `trial_events.csv` hold, so a session without it still passes the check. The table of all tests, `VA_output/VA_results_all_tests.csv`, is outside the session folders |
+| `va_result.csv` | VA (*1.20.0*) | The test's row of the [VA result table](VA_center_opt.md#va-result-table). A copy of what `va_result.json` and `trial_events.csv` hold, made to be opened in Excel, which may save it again: it is not in `bundle.files`, and a session where it changed or is missing still passes the check. The table of all tests, `VA_output/VA_results_all_tests.csv`, is outside the session folders |
 | `calib_profiles/<role>__<file>` | *1.9.0* | Byte copies of the other calibration profiles the test loaded |
 | `calib_points.csv` | calibration run, *1.9.0* | One row per calibration point: sample statistics and leave-one-out errors |
 | `webcam_calib_samples.csv`, `webcam_calib_points.csv`, `webcam_calib_features.npz`, `gazefollower.log` | webcam calibration run | See [Webcam calibration runs](#webcam-calibration-runs) |
@@ -90,7 +90,7 @@ A `crashed` session also needs `crash_log.txt`. A folder with `bundle.version` 2
 | `protocol_params` | VA: `pass_dur_s`, `stim_dur_s`, `catch_enabled`, `catch_trials`, `quality_gate_enabled`, `quality_gate_threshold_pct`, `radius_px`. VF: the quality gate and every `vf_*` setting. Accuracy test: `n_targets_planned`, `samples_per_point_render_frames`, ring layout. Calibration run: `offset_mode`, `n_points_planned`, `samples_per_point_render_frames`, `target_display_size_px` |
 | `target` | *1.19.0*, accuracy test and Sol 2D calibration run: the target shown. `kind` (`ring` / `image` / `gif`), `file` (file name), `sha256` (of the file), `size_deg`, `size_px` (longest edge; the ring: 52), `n_frames`, `center_dot`, and for a picture that could not be used `fallback` (`target_image_missing` / `target_image_unreadable`) and `requested_file`. `file`, `sha256`, `size_deg` are `null` for the ring |
 | `config` | The full settings the test ran with |
-| `bundle` | `version` (1; 2 for a kind that writes the [v2 files](#bundle-v2-replayable)) and `files`: every file in the folder with its `sha256` and `bytes`, except `session_meta.json` itself |
+| `bundle` | `version` (1; 2 for a kind that writes the [v2 files](#bundle-v2-replayable)) and `files`: every file in the folder with its `sha256` and `bytes`, except `session_meta.json` itself and `va_result.csv` |
 | `streams` | Bundle v2: per sample file `rows` written, `failed` (rows that could not be written) and, for `sol_gaze_data.csv`, `sdk_samples_received` |
 
 A name that cannot be parsed (for example `anonymous`) gives `null` codes; `user_name_legacy` still

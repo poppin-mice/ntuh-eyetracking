@@ -64,7 +64,8 @@ Then, on a Chinese (zh-TW) Windows PC with Excel (*1.20.0*, REQ-0077):
 2. Keep the table open in Excel and run one more short test (finishing it, not Q). Close Excel.
 3. Run one more short test and open the table again.
 
-Pass when: both files open with split columns and readable text; at the end of the test of step 2 the
+Pass when: both files open with split columns and readable text (`test_date` shown as `#######` is not a
+fault: the column is too narrow, widen it and the date is there); at the end of the test of step 2 the
 result screen says **Result table not updated - close VA_results_all_tests.csv**, and the test and its
 videos are complete; after step 3 the table holds the rows of all the tests, each once.
 
